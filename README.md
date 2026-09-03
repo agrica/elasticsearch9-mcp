@@ -10,9 +10,7 @@ MCP Server for connecting to your Elasticsearch cluster directly from any MCP Cl
 >
 > The two cannot be interchanged. This build pins the `@elastic/elasticsearch` 9.x client,
 > whose product check requires the `x-elastic-product` response header and which negotiates
-> `compatible-with=9` media types; neither is satisfied by a 7.x server. Both projects
-> descend from
-> [@awesome-ai/elasticsearch-mcp](https://www.npmjs.com/package/@awesome-ai/elasticsearch-mcp).
+> `compatible-with=9` media types; neither is satisfied by a 7.x server.
 
 This server connects agents to your Elasticsearch data using the Model Context Protocol. It allows you to interact with your Elasticsearch indices through natural language conversations.
 
