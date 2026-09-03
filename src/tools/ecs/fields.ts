@@ -5,21 +5,26 @@
  * returns zero documents, which a calling model reads as "there is nothing".
  * A silent empty answer is the failure mode worth centralising against.
  *
- * The field types assumed here are **ECS 1.x**, and that is a choice about the
- * data rather than about the cluster. These tools never create the mapping:
- * they query whatever the deployment already indexed, which on a cluster
- * upgraded to 9.x is routinely still ECS 1.x-typed. So the conservative case
- * is the one to code against - `error.message` as `text` with no `keyword`
- * sub-field, and `error.stack_trace` never aggregated because ECS 1.x sets
- * `ignore_above: 1024` on it.
+ * The field types assumed here are the current ECS ones, verified against the
+ * ECS field reference rather than recalled:
  *
- * Note that the *reason* for this changed with the migration. Under the 7.8
- * target it was a hard constraint: `match_only_text` arrived in 7.14 and
- * `wildcard` in 7.9, so the cluster could not express ECS 1.12+ types at all. A
- * 9.x cluster can, so a deployment whose logs are ECS 1.12+ could support a
- * cheaper `error_summary`. Supporting both shapes is a separate change, not
- * part of this port. See
- * docs/superpowers/specs/2026-08-25-ecs-log-search-design.md.
+ *   message            match_only_text
+ *   error.message      match_only_text
+ *   error.stack_trace  wildcard, with a .text multi-field (match_only_text)
+ *   error.type         keyword
+ *
+ * This is what changed when the server moved from a 7.8 target to 9.x. ECS 1.12
+ * moved `error.message` and `error.stack_trace` to those types, and a 7.8 cluster
+ * could not express them at all - `match_only_text` arrived in 7.14 and `wildcard`
+ * in 7.9 - so the tools were originally written against ECS 1.11 typing.
+ *
+ * One consequence is worth stating because it is easy to expect otherwise:
+ * **grouping errors by message is still out of reach.** `match_only_text` is a
+ * text type with no doc_values and no `keyword` sub-field, exactly like the `text`
+ * it replaced, so `error_summary` still groups on `error.type`. What the newer
+ * typing actually buys is `error.stack_trace` - see below.
+ *
+ * See docs/superpowers/specs/2026-08-25-ecs-log-search-design.md.
  */
 
 /** The event time. Every filter and every histogram is built on it. */
@@ -59,11 +64,12 @@ export const CORRELATION_FIELDS: readonly string[] = [
 ];
 
 /**
- * Free text: `text` in ECS 1.x, so searchable and *not* aggregatable.
+ * Free text: `match_only_text`, so searchable and *not* aggregatable.
  *
  * This is why `error_summary` groups on `error.type`. `error.message` has no
- * `keyword` sub-field in ECS, so grouping errors by their message is out of
- * reach unless a local dynamic template adds one.
+ * `keyword` sub-field in any ECS revision - `match_only_text` is as unaggregatable
+ * as the `text` it replaced - so grouping errors by message is out of reach unless
+ * a local dynamic template adds one.
  */
 export const TEXT_FIELDS = {
   message: "message",
@@ -73,12 +79,27 @@ export const TEXT_FIELDS = {
 /**
  * The stack trace, requested only when asked for.
  *
- * `keyword` in ECS 1.x, hence aggregatable — and that is a trap rather than an
- * opportunity: ECS puts `ignore_above: 1024` on keyword fields, so a longer
- * trace is not indexed and disappears from any aggregation over it. The count
- * would be wrong in a way that looks right. Read it, never group on it.
+ * `wildcard` in current ECS, which is a keyword-family type: aggregatable, and
+ * with **no `ignore_above`**. That removes the trap the ECS 1.11 typing carried,
+ * where the field was `keyword` with `ignore_above: 1024`, so a trace longer than
+ * that was not indexed and vanished from any aggregation over it - a count wrong
+ * in a way that looked right.
+ *
+ * Aggregating it is correct now, and still a bad idea: a stack trace is the
+ * largest field in an error document and its cardinality is effectively the
+ * document count. `top_values` will do it if asked; no tool does it by default.
  */
 export const STACK_TRACE = "error.stack_trace";
+
+/**
+ * The full-text view of the stack trace.
+ *
+ * ECS gives `error.stack_trace` a `.text` multi-field in every revision - typed
+ * `text` in 1.x and `match_only_text` since 1.12 - and it is the only way to
+ * search inside a trace: the parent field is keyword-family, so a query on it
+ * would have to match the whole trace exactly.
+ */
+export const STACK_TRACE_TEXT = STACK_TRACE + ".text";
 
 /** What a log line is rendered from, and therefore what `_source` asks for. */
 export const RENDERED_FIELDS: readonly string[] = [

@@ -60,9 +60,30 @@ export function flattenFields(properties: unknown, prefix = ""): MappedField[] {
   return fields;
 }
 
-/** The dotted paths of every `text` field, which are the highlightable ones. */
+/**
+ * The text-family types, which are the ones worth highlighting.
+ *
+ * `match_only_text` has to be listed explicitly, and forgetting it is a silent
+ * failure rather than a loud one. It is a distinct type name, not a parameter of
+ * `text`, and current ECS uses it for `message`, `error.message` and
+ * `error.stack_trace.text` - so a filter matching only `text` finds nothing to
+ * highlight on exactly the logging mappings this feature exists for, and
+ * `search` quietly stops highlighting with no error anywhere. Verified against a
+ * real 9.1.0 cluster: highlighting a `match_only_text` field works, so this was
+ * the selector being wrong rather than Elasticsearch refusing.
+ *
+ * Keyword-family types are deliberately absent. `keyword` and `wildcard` can be
+ * highlighted, but highlighting every one of them would be noise, and
+ * `error.stack_trace` is `wildcard` in current ECS - the largest field in an
+ * error document, and the last thing to duplicate into a highlight block. That
+ * exclusion is also what keeps a `dense_vector`, which cannot be highlighted at
+ * all, out by construction.
+ */
+const HIGHLIGHTABLE_TYPES = new Set(["text", "match_only_text"]);
+
+/** The dotted paths of every text-family field, which are the highlightable ones. */
 export function textFieldPaths(properties: unknown): string[] {
   return flattenFields(properties)
-    .filter((field) => field.type === "text")
+    .filter((field) => HIGHLIGHTABLE_TYPES.has(field.type))
     .map((field) => field.path);
 }

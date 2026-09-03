@@ -116,7 +116,7 @@ function failed(result) {
 }
 
 function truncate(text, max = 400) {
-  return text.length > max ? `${text.slice(0, max)}\n  […tronqué]` : text;
+  return text.length > max ? `${text.slice(0, max)}\n  [truncated]` : text;
 }
 
 async function check(label, run) {
@@ -146,7 +146,7 @@ async function check(label, run) {
       truncate(text)
         .split("\n")
         .map((line) => `  ${line}`)
-        .join("\n") || "  (réponse vide)"
+        .join("\n") || "  (empty answer)"
     );
     console.log("  OK");
   }
@@ -204,7 +204,7 @@ try {
   process.exit(1);
 }
 
-console.log(`Cible : ${JSON.stringify(config.urls)}`);
+console.log(`Target: ${JSON.stringify(config.urls)}`);
 
 // Proves the client accepted this cluster as Elasticsearch: the 9.x product
 // check reads the `x-elastic-product` response header, and a cluster that does
@@ -212,7 +212,7 @@ console.log(`Cible : ${JSON.stringify(config.urls)}`);
 try {
   const info = await esClient.info();
   console.log(
-    `Cluster : ${info.cluster_name} — Elasticsearch ${info.version.number} (${info.version.build_flavor})`
+    `Cluster: ${info.cluster_name} - Elasticsearch ${info.version.number} (${info.version.build_flavor})`
   );
 } catch (error) {
   console.error(
@@ -312,13 +312,13 @@ if (process.argv.includes("--explain-allocation")) {
 } else {
   skip(
     "explain_allocation",
-    "400 sur un cluster sain ; --explain-allocation pour le forcer"
+    "400 on a healthy cluster; pass --explain-allocation to force it"
   );
 }
 
 if (!writePrefix) {
   console.log(
-    "\nLes outils d'écriture (create_index, create_mapping, bulk, reindex, templates) ne sont pas testés."
+    "\nThe write tools (create_index, create_mapping, bulk, reindex, templates) were not exercised."
   );
   console.log("Pour les exercer sur des index jetables : --write <prefix>");
 } else {
@@ -347,8 +347,8 @@ if (!writePrefix) {
         esClient,
         target,
         [
-          { id: "1", message: "premier document de fumée", level: "info" },
-          { id: "2", message: "second document de fumée", level: "warn" },
+          { id: "1", message: "first smoke document", level: "info" },
+          { id: "2", message: "second smoke document", level: "warn" },
         ],
         "id"
       )
@@ -356,7 +356,7 @@ if (!writePrefix) {
 
     // bulk uses refresh: true, so the documents must already be searchable.
     await check(`search (${target}, after bulk)`, () =>
-      search(esClient, target, { size: 5, query: { match: { message: "fumée" } } })
+      search(esClient, target, { size: 5, query: { match: { message: "smoke" } } })
     );
 
     await check(`reindex (${target} -> ${copy})`, () =>
@@ -394,21 +394,40 @@ if (!writePrefix) {
       deleteByQuery(esClient, target, { term: { level: "warn" } })
     );
 
-    // The guardrail must hold even here, where the flag would be on.
-    await check(`delete_index refuse "${writePrefix}-*"`, async () => {
+    // The guardrail must hold even here, where the flag is on.
+    //
+    // This check is inverted on purpose. A refusal *is* the expected outcome,
+    // and `toolRefusal` reports it the way the protocol requires - `isError:
+    // true` - which `failed()` reads as a failure like any other. Returning the
+    // refusal unchanged made a passing guardrail count as a broken one, so the
+    // check could never pass. The assertion is made here; only its verdict is
+    // handed back.
+    await check(`delete_index refuses "${writePrefix}-*"`, async () => {
       const result = await deleteIndex(esClient, `${writePrefix}-*`);
       const text = render(result);
-      if (!text.includes("Refusing")) {
+
+      // Both halves matter: the wildcard must be refused, and the refusal must
+      // carry the flag a client reads. Checking only the text would let the flag
+      // be dropped without a word.
+      if (result?.isError === true && text.includes("Refusing")) {
         return {
           content: [
-            {
-              type: "text",
-              text: `Error: le garde-fou n'a pas refusé le motif, réponse : ${text}`,
-            },
+            { type: "text", text: `Guardrail held: ${text.split("\n")[0]}` },
           ],
         };
       }
-      return result;
+
+      return {
+        content: [
+          {
+            type: "text",
+            text:
+              `Error: the guardrail did not refuse the pattern as a flagged ` +
+              `failure (isError=${result?.isError}); answer: ${text}`,
+          },
+        ],
+        isError: true,
+      };
     });
 
     await check(`delete_index (${copy})`, () => deleteIndex(esClient, copy));
@@ -418,10 +437,10 @@ if (!writePrefix) {
     for (const index of [target, copy]) {
       try {
         await esClient.indices.delete({ index }, { ignore: [404] });
-        console.log(`\nNettoyage : index "${index}" supprimé.`);
+        console.log(`\nCleanup: index "${index}" deleted.`);
       } catch (error) {
         console.error(
-          `\nNettoyage à faire à la main pour "${index}" : ${
+          `\nCleanup must be done by hand for "${index}": ${
             error instanceof Error ? error.message : String(error)
           }`
         );
@@ -432,7 +451,7 @@ if (!writePrefix) {
 
 console.log(
   `\n${failures === 0 ? "Every check that ran passed" : `${failures} check(s) failed`}${
-    skipped > 0 ? ` — ${skipped} ignoré(s)` : ""
+    skipped > 0 ? ` - ${skipped} skipped` : ""
   }.`
 );
 process.exit(failures === 0 ? 0 : 1);

@@ -6,7 +6,7 @@ This file provides guidance to Claude Code (claude.ai/code) when working with co
 
 MCP (Model Context Protocol) server that exposes an Elasticsearch cluster as tools to MCP clients (Claude Desktop, Cursor). Published as `elasticsearch9-mcp`; also distributed via Smithery and Docker. Communicates over **stdio only** - never write to `stdout` outside the MCP protocol; diagnostics go to `console.error`.
 
-**This is a renamed fork of `@awesome-ai/elasticsearch-mcp`, retargeted at Elasticsearch 9.x.** See `docs/superpowers/specs/2026-09-03-elasticsearch-9x-migration-design.md` for the migration design and the verified facts behind it. The earlier 7.x retargeting is recorded in `2026-08-24-elasticsearch-7x-compat-design.md`, kept because the guard below inverts its reasoning.
+**This is the 9.x port of [`agrica/elasticsearch7-mcp`](https://github.com/agrica/elasticsearch7-mcp), which remains the maintained build for 7.x clusters** — point a 7.x cluster there, not at a tag of this repository. Both projects descend from `@awesome-ai/elasticsearch-mcp`. See `docs/superpowers/specs/2026-09-03-elasticsearch-9x-migration-design.md` for the migration design and the verified facts behind it. The earlier 7.x retargeting is recorded in `2026-08-24-elasticsearch-7x-compat-design.md`, kept because the guard below inverts its reasoning.
 
 ## Commands
 
@@ -14,7 +14,7 @@ MCP (Model Context Protocol) server that exposes an Elasticsearch cluster as too
 nvm use               # Node 24.19.0 (.nvmrc) — the active LTS, which @types/node tracks
 pnpm install          # pnpm ONLY — see the lockfile note below
 pnpm run build        # tsc + chmod +x dist/*.js
-pnpm test             # vitest run - 346 tests, mocked at the client connection layer
+pnpm test             # vitest run - 348 tests, mocked at the client connection layer
 pnpm run test:watch   # vitest in watch mode
 pnpm run typecheck    # tsc --strict over src, test and root files (vitest does NOT type-check)
 pnpm run watch        # tsc --watch
@@ -82,7 +82,7 @@ The client is pinned to `@elastic/elasticsearch` `^9.5.1`. **Do not "downgrade" 
 - It negotiates `compatible-with=9` media types, which an older server rejects.
 - Requests take their body as **top-level fields** and responses come back **unwrapped**; the 7.x client did the opposite of both.
 
-Moving between the two means re-migrating every tool, not bumping a version number: the bump produced 110 type errors across 29 files. The last release built on the 7.17 client is the `v0.4.1` tag, which is where a 7.x cluster should be pointed.
+Moving between the two means re-migrating every tool, not bumping a version number: the bump produced 110 type errors across 29 files. A 7.x cluster belongs on `agrica/elasticsearch7-mcp`, which is maintained separately; the `v0.4.1` tag here is only the frozen snapshot this port started from.
 
 ## Architecture
 
@@ -123,19 +123,24 @@ ECS, behind `ES_ECS_TOOLS`. Four things about it are load-bearing:
   one - it would sweep whichever indices happen to match and answer confidently
   from the wrong data. The pattern is passed to `registerEcsTools` rather than
   taken as a tool argument, so the calling model cannot widen it.
-- **The field types are ECS 1.x, and that is now a choice about the data.**
-  These tools never create the mapping - they query whatever the deployment
-  already indexed, and a cluster upgraded to 9.x routinely still holds ECS
-  1.x-typed logs, so the conservative typing is the one to code against. Under
-  the previous 7.8 target it was a hard constraint instead: `match_only_text`
-  arrived in 7.14 and `wildcard` in 7.9, so the cluster could not express ECS
-  1.12+ types at all. Two consequences are baked into the code either way:
-  `error.message` is `text` with no `keyword` sub-field, so `error_summary`
-  groups on `error.type` and uses the `terms` agg's `missing` parameter to give
-  untyped events their own reported bucket rather than dropping them; and
-  `error.stack_trace` must **not** be aggregated even though ECS 1.x types it as
-  `keyword`, because ECS sets `ignore_above: 1024`, so a longer trace is not
-  indexed and would silently vanish from the counts.
+- **The field types are the current ECS ones**, verified against the ECS field
+  reference and against a live 9.1.0 cluster: `message` and `error.message` are
+  `match_only_text`, `error.stack_trace` is `wildcard` with a `.text`
+  multi-field, `error.type` is `keyword`. ECS 1.12 moved the first three there,
+  and the previous 7.8 target could not express them at all, so these tools were
+  originally written against ECS 1.11 typing. Three consequences:
+  **`error.message` still cannot be grouped on** - `match_only_text` has no
+  doc_values and no `keyword` sub-field, exactly like the `text` it replaced, so
+  `error_summary` groups on `error.type` and uses the `terms` agg's `missing`
+  parameter to give untyped events their own reported bucket rather than
+  dropping them; **`error.stack_trace` is safe to aggregate now**, because
+  `wildcard` carries no `ignore_above` where the old `keyword` typing dropped
+  traces past 1024 characters silently - still a bad idea, since its cardinality
+  is the document count; and **`error.stack_trace.text` is in the free-text
+  search**, where the standard analyser keeps a dotted Java name as one token,
+  so `java.lang.OutOfMemoryError` matches and `OutOfMemoryError` does not. The
+  tool description says so, because a model that searched the bare class name
+  would conclude there is no such error.
 - **Every field name lives once, in `src/tools/ecs/fields.ts`.** A typo in
   `service.name` does not fail - it returns zero documents, which a calling model
   reads as "there is nothing". The level ladder is there too, and it passes an
@@ -149,7 +154,7 @@ ECS, behind `ES_ECS_TOOLS`. Four things about it are load-bearing:
   the budget by the count of its own fragments.
 
 Measured cost of the set: `tools/list` goes from 13 473 bytes (17 tools) to
-25 823 (22), so the flag buys back **12.1 KB** per session for a deployment whose
+26 303 (22), so the flag buys back **12.5 KB** per session for a deployment whose
 logs are not in ECS. Most of that is structural - twelve shared filters described
 once per tool - not prose. The set grew by 3 863 bytes when
 `trace_request` was added: 2 654 for the tool itself, and 1 209 for `env` and

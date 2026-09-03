@@ -113,8 +113,8 @@ export async function errorSummary(
       headline +=
         "\n" + untyped.doc_count + " of these carry no `error.type`, so they cannot be " +
         "grouped by type. That is a property of the mapping, not of the query: ECS " +
-        "types `error.message` as text with no keyword sub-field, so there is nothing " +
-        "else to group on. Filter with `query` on the message text instead.";
+        "types `error.message` as match_only_text, which has no keyword sub-field, so " +
+        "there is nothing else to group on. Filter with `query` on the message text instead.";
     }
 
     const details = groups.map((group) => {

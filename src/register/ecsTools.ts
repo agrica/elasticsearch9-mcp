@@ -69,7 +69,10 @@ const LOG_FILTERS = {
   query: z
     .string()
     .optional()
-    .describe("Free text, matched against message and error.message."),
+    .describe(
+      "Free text over message, error.message and the stack trace. A dotted name is " +
+        "one token there: search java.lang.OutOfMemoryError, not OutOfMemoryError."
+    ),
 
   host: z
     .union([z.string(), z.array(z.string())])
@@ -169,7 +172,7 @@ export function registerEcsTools(
     {
       title: "Summarise errors",
       description:
-        "Errors grouped by error.type, with a count, first and last occurrence, the services affected and a sample message. Grouping is by type because ECS maps error.message as text with no keyword sub-field, so it cannot be aggregated; events carrying no error.type get their own reported bucket rather than being dropped.",
+        "Errors grouped by error.type, with a count, first and last occurrence, the services affected and a sample message. Grouping is by type because ECS maps error.message as match_only_text, with no keyword sub-field, so it cannot be aggregated; events carrying no error.type get their own reported bucket rather than being dropped.",
       inputSchema: {
         ...LOG_FILTERS,
         groups: z

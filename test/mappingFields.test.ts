@@ -55,8 +55,8 @@ describe("flattenFields", () => {
 describe("textFieldPaths", () => {
   it("keeps the text fields and nothing else, vectors included", () => {
     // A dense_vector cannot be highlighted, and neither can a keyword usefully.
-    // Selecting `text` rather than excluding types by name is what makes that
-    // true by construction instead of by a list someone has to maintain.
+    // Selecting the text family rather than excluding types by name is what
+    // keeps that true without a list of exclusions someone has to maintain.
     expect(
       textFieldPaths({
         message: { type: "text" },
@@ -65,5 +65,40 @@ describe("textFieldPaths", () => {
         nested: { properties: { body: { type: "text" } } },
       })
     ).toEqual(["message", "nested.body"]);
+  });
+
+  it("keeps match_only_text, which is what current ECS uses", () => {
+    // The regression this guards. `match_only_text` is a separate type name, so
+    // a filter matching only `text` returns nothing here - and `search` then
+    // highlights nothing at all on an ECS mapping, silently. Verified against a
+    // real 9.1.0 cluster that Elasticsearch does highlight the type.
+    expect(
+      textFieldPaths({
+        message: { type: "match_only_text" },
+        error: {
+          properties: {
+            type: { type: "keyword" },
+            message: { type: "match_only_text" },
+            stack_trace: {
+              type: "wildcard",
+              fields: { text: { type: "match_only_text" } },
+            },
+          },
+        },
+      })
+    ).toEqual([
+      "message",
+      "error.message",
+      "error.stack_trace.text",
+    ]);
+  });
+
+  it("leaves the wildcard parent of a stack trace out", () => {
+    // `wildcard` is keyword-family and can be highlighted, but a stack trace is
+    // the largest field in an error document; duplicating it into a highlight
+    // block is the opposite of what the output budget is for.
+    expect(
+      textFieldPaths({ trace: { type: "wildcard" } })
+    ).toEqual([]);
   });
 });

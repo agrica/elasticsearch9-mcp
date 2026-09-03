@@ -104,7 +104,7 @@ describe("searchLogs", () => {
     expect(firstRequest(captured).body._source).toContain("error.stack_trace");
   });
 
-  it("puts free text in must, over both ECS text fields", async () => {
+  it("puts free text in must, over every ECS text field including the stack trace", async () => {
     const { client, mock } = createMockedClient();
     const captured = capture(mock, ROUTE, response([]));
 
@@ -115,7 +115,10 @@ describe("searchLogs", () => {
       {
         multi_match: {
           query: "connection refused",
-          fields: ["message", "error.message"],
+          // `error.stack_trace.text`, not the parent field: the parent is
+          // keyword-family in ECS, so a query on it would have to match a whole
+          // trace exactly and would silently find nothing.
+          fields: ["message", "error.message", "error.stack_trace.text"],
         },
       },
     ]);

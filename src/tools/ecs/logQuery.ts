@@ -1,6 +1,7 @@
 import type { estypes } from "@elastic/elasticsearch";
 import {
   KEYWORD_FIELDS,
+  STACK_TRACE_TEXT,
   TEXT_FIELDS,
   TIMESTAMP,
   knownLevels,
@@ -132,18 +133,44 @@ export function buildLogQuery(filters: LogFilters): BuiltQuery {
   const bool: estypes.QueryDslBoolQuery = { filter: conditions };
 
   if (filters.query !== undefined && filters.query.trim().length > 0) {
-    // Both text fields at once: a stack-trace-only match is still the event the
-    // caller was looking for, and ECS splits the human part of an event across
-    // `message` and `error.message` depending on which layer logged it.
+    // Every text field at once. ECS splits the human part of an event across
+    // `message` and `error.message` depending on which layer logged it, and the
+    // stack trace carries the exception class and frames that a caller searching
+    // for `OutOfMemoryError` is actually after.
+    //
+    // The stack trace goes in as `error.stack_trace.text`, not the parent field:
+    // `error.stack_trace` is keyword-family in ECS (`wildcard` since 1.12,
+    // `keyword` before), so a query on it would have to match an entire trace
+    // exactly and would silently find nothing. The `.text` multi-field is the
+    // searchable view, and ECS defines it in every revision.
+    //
+    // Two consequences worth knowing, both verified against a 9.1.0 cluster.
+    //
+    // A hit can now match on its stack trace alone, so its rendered line may not
+    // visibly contain the search term. `described` names the fields for that
+    // reason, and `verbose` prints the trace.
+    //
+    // And the standard analyser keeps a dotted Java name as ONE token:
+    // `com.zaxxer.hikari.pool.HikariPool.getConnection(...)` indexes as
+    // `com.zaxxer.hikari.pool.hikaripool.getconnection`. So `OutOfMemoryError`
+    // finds nothing while `java.lang.OutOfMemoryError` finds the event - which
+    // is the workflow that matters, since that qualified form is exactly what
+    // `error.type` holds and what `error_summary` prints. The tool description
+    // says so, because a model that searched the bare class name would conclude
+    // there is no such error.
     bool.must = [
       {
         multi_match: {
           query: filters.query,
-          fields: [TEXT_FIELDS.message, TEXT_FIELDS.errorMessage],
+          fields: [
+            TEXT_FIELDS.message,
+            TEXT_FIELDS.errorMessage,
+            STACK_TRACE_TEXT,
+          ],
         },
       },
     ];
-    described.push(`text "${filters.query}"`);
+    described.push(`text "${filters.query}" in message, error.message, stack trace`);
   }
 
   return { ok: true, query: { bool }, described: described.join("  ") };

@@ -1,14 +1,17 @@
 # Elasticsearch 9.x MCP Server
-[![M8ven Live Monitored](https://m8ven.ai/badge/mcp/agrica-elasticsearch7-mcp-1yus5i)](https://m8ven.ai/mcp/agrica-elasticsearch7-mcp-1yus5i)
 
 MCP Server for connecting to your Elasticsearch cluster directly from any MCP Client (like Claude Desktop, Cursor).
 
 > [!IMPORTANT]
-> **This fork targets Elasticsearch 9.x only.** It pins the `@elastic/elasticsearch` 9.x
-> client, whose product check requires the `x-elastic-product` response header and which
-> negotiates `compatible-with=9` media types. Neither is satisfied by a 7.x server, so this
-> build cannot talk to one. For a 7.x cluster use the `v0.4.1` tag of this repository, which
-> is the last release built on the 7.17 client. The project is derived from
+> **This targets Elasticsearch 9.x only.** It is the 9.x port of
+> [agrica/elasticsearch7-mcp](https://github.com/agrica/elasticsearch7-mcp), which remains
+> the maintained build for Elasticsearch 7.x clusters — point a 7.x cluster there rather
+> than at a tag of this repository.
+>
+> The two cannot be interchanged. This build pins the `@elastic/elasticsearch` 9.x client,
+> whose product check requires the `x-elastic-product` response header and which negotiates
+> `compatible-with=9` media types; neither is satisfied by a 7.x server. Both projects
+> descend from
 > [@awesome-ai/elasticsearch-mcp](https://www.npmjs.com/package/@awesome-ai/elasticsearch-mcp).
 
 This server connects agents to your Elasticsearch data using the Model Context Protocol. It allows you to interact with your Elasticsearch indices through natural language conversations.
@@ -117,27 +120,38 @@ wrong data.
 > complete even when the timeline is capped by `limit`.
 
 > [!NOTE]
-> **These target ECS 1.x field types.** That is a choice about the data, not about
-> the cluster: these tools never create the mapping, they query whatever was already
-> indexed, and a cluster upgraded to 9.x routinely still holds ECS 1.x-typed logs. So
-> the conservative typing is the one they are built against.
+> **These target current ECS field types**, verified against the ECS field
+> reference and against a live 9.1.0 cluster:
 >
-> Under the previous 7.8 target this was a hard constraint rather than a choice —
-> `match_only_text` arrived in 7.14 and `wildcard` in 7.9, so the cluster could not
-> express ECS 1.12+ types at all. A 9.x cluster can, so a deployment whose logs are
-> ECS 1.12+ could support a cheaper `error_summary`; supporting both shapes is not
-> implemented.
+> | ECS field | Type |
+> |---|---|
+> | `message` | `match_only_text` |
+> | `error.message` | `match_only_text` |
+> | `error.stack_trace` | `wildcard`, plus a `.text` multi-field |
+> | `error.type` | `keyword` |
 >
-> The consequence is visible in the tools: `error.message` is `text` with no
-> `keyword` sub-field, so errors **cannot** be grouped by message — `error_summary`
-> groups by `error.type` and gives events lacking one their own reported bucket
-> rather than dropping them. Grouping by `error.stack_trace` looks possible, since
-> ECS 1.x types it as `keyword`, but ECS sets `ignore_above: 1024` on keywords, so
-> a longer trace is not indexed and would silently vanish from the aggregation.
+> ECS 1.12 moved the first three to those types, and the previous 7.8 target could
+> not express them at all — `match_only_text` arrived in 7.14 and `wildcard` in 7.9 —
+> so these tools were originally written against ECS 1.11 typing.
+>
+> One consequence survives the change and is worth stating, because it is easy to
+> expect otherwise: **errors still cannot be grouped by message.**
+> `match_only_text` is a text type with no doc_values and no `keyword` sub-field,
+> exactly like the `text` it replaced. So `error_summary` groups by `error.type`,
+> and gives events lacking one their own reported bucket rather than dropping them.
+>
+> What the newer typing does change is `error.stack_trace`. As `wildcard` it has no
+> `ignore_above`, so aggregating it no longer silently drops traces longer than
+> 1024 characters the way the old `keyword` typing did — `top_values` on it is
+> correct now, if rarely wise. And its `.text` multi-field is included in the
+> `query` free-text search, so a stack trace can be searched. Mind the
+> tokenisation: a dotted Java name indexes as **one** token, so search
+> `java.lang.OutOfMemoryError`, not `OutOfMemoryError`.
 
-Enabling this set adds about **8.4 KB** to the `tools/list` response every
-session, which is why it is a flag: a cluster whose logs are not in ECS would
-pay for four tool schemas that can only return nothing.
+Enabling this set adds about **12.5 KB** to the `tools/list` response every
+session — measured, 13 473 bytes for 17 tools against 26 303 for 22 — which is
+why it is a flag: a cluster whose logs are not in ECS would pay for five tool
+schemas that can only return nothing.
 
 ### How It Works
 

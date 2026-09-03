@@ -467,8 +467,9 @@ describe("MCP server registration", () => {
   });
 
   it("tells the caller that error grouping is by type, and why", async () => {
-    // The fact a caller cannot infer and gets wrong: ECS 1.x maps error.message
-    // as text with no keyword sub-field, so grouping by message is impossible.
+    // The fact a caller cannot infer and gets wrong: ECS maps error.message as
+    // match_only_text, which has no keyword sub-field, so grouping by message is
+    // impossible however the cluster is versioned.
     const { client } = await connectedClient({
       ecsTools: true,
       ecsIndexPattern: "logs-app-*",

@@ -63,9 +63,11 @@ describe("errorSummary", () => {
     await errorSummary(client, PATTERN, {});
     const agg = firstRequest(captured).body.aggs.error_types;
 
-    // ECS 1.x maps error.message as text with no keyword sub-field, so it
-    // cannot be aggregated; error.stack_trace is keyword but carries
-    // ignore_above, which would drop the long traces silently.
+    // Current ECS maps error.message as match_only_text, which like the `text`
+    // it replaced has no keyword sub-field and cannot be aggregated. Grouping on
+    // error.stack_trace is possible now that ECS types it `wildcard` - under the
+    // old `keyword` typing its ignore_above dropped long traces silently - but a
+    // trace's cardinality is the document count, so error.type stays the key.
     expect(agg.terms.field).toBe("error.type");
     expect(firstRequest(captured).body.size).toBe(0);
   });
@@ -164,7 +166,7 @@ describe("errorSummary", () => {
     const text = textOf(await errorSummary(client, PATTERN, {}));
 
     expect(text).toContain("88 of these carry no `error.type`");
-    expect(text).toContain("text with no keyword sub-field");
+    expect(text).toContain("no keyword sub-field");
   });
 
   it("returns the failure as content rather than throwing", async () => {

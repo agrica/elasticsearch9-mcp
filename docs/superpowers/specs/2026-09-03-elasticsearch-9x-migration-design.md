@@ -2,10 +2,10 @@
 
 *2026-09-03*
 
-This repository was a fork of `@awesome-ai/elasticsearch-mcp` retargeted at
-Elasticsearch 7.x, and is now retargeted at 9.x. The git remote had already been
-renamed `agrica/elasticsearch9-mcp` while the code still ran on the 7.17 client;
-this is the change that makes the code match the name.
+This repository is the 9.x port of `agrica/elasticsearch7-mcp`, which continues to
+be maintained for 7.x clusters; both descend from `@awesome-ai/elasticsearch-mcp`.
+The git remote had already been renamed `agrica/elasticsearch9-mcp` while the code
+still ran on the 7.17 client; this is the change that makes the code match the name.
 
 Superseded by this document: the 7.x direction recorded in
 `2026-08-24-elasticsearch-7x-compat-design.md`. That file is kept because the
@@ -16,9 +16,9 @@ whose reasons have been deleted is a guard nobody trusts.
 
 | Question | Decision |
 |---|---|
-| Keep 7.x working too? | **No.** 9.x only, clean break. The 7.x build stays reachable as the `v0.4.1` tag. Dual support would mean abandoning the precise `estypes` typing on every tool, because the two clients' generated types are mutually incompatible, and maintaining two sets of mocks. |
+| Keep 7.x working too? | **No.** 9.x only, clean break. 7.x users stay on `agrica/elasticsearch7-mcp`, which is maintained; the `v0.4.1` tag here is only the snapshot this port started from. Dual support would mean abandoning the precise `estypes` typing on every tool, because the two clients' generated types are mutually incompatible, and maintaining two sets of mocks. |
 | Scope | **Port at identical surface.** The 34 tools keep their names, signatures and rendering. `tools/list` must come out unchanged. ES\|QL and data-stream tools, which 9.x would make possible, are deliberately not in this change. |
-| Verification | Mocked tests plus `typecheck`, with **no real cluster**. This is a stated residual risk: see *What is not verified*. |
+| Verification | Mocked tests plus `typecheck` first, with no real cluster — then, once Docker was available, a live `elasticsearch:9.1.0` container. The live run is what found three further defects; see *Verified against a real cluster*. |
 | Package identity | `@agrica/elasticsearch7-mcp` → `@agrica/elasticsearch9-mcp`, version `0.5.0`, binary `elasticsearch9-mcp`. The scope must equal the repository owner or GitHub Packages answers 403. |
 
 ## What the 9.x client actually changes
@@ -177,35 +177,93 @@ Three, all small, and none of them a tool's name or arguments:
 said "(Elasticsearch 7.8+)", which means nothing in a 9-only build, and now names
 the API it calls — `` (`_index_template`) `` — for one byte less.
 
-## What is not verified
+## Verified against a real cluster
 
-**No cluster was contacted.** The mocked suite intercepts at the connection
-layer, so it is strong evidence about request and response *shape* and says
-nothing about:
+The migration was first landed on mocked tests alone, with the product-check
+handshake, media-type negotiation, authentication and TLS listed as unverified.
+A live `docker.elastic.co/elasticsearch/elasticsearch:9.1.0` container then
+closed most of that, and the run earned its keep: **it found three defects the
+mocked suite could not.**
 
-- the product-check handshake against a real 9.x server,
-- the `compatible-with=9` media-type negotiation,
-- authentication against a real cluster or gateway, including the corrected
-  bearer-header injection,
+What passed: `pnpm run smoke` read-only, `--write` over `create_index`,
+`create_mapping`, `bulk`, `search`, `reindex`, the index-template tools,
+`get_document`, `delete_document`, `delete_by_query` and `delete_index`; and all
+five ECS tools against an index mapped with current ECS types. The product check
+and the `compatible-with=9` negotiation are proven by any of it working at all.
+
+### 1. Auto-highlighting had silently stopped working
+
+`textFieldPaths` selected `field.type === "text"`. Current ECS types `message`
+and `error.message` as `match_only_text`, which is a **distinct type name**, not
+a parameter of `text` — so the selector matched nothing and `search` highlighted
+nothing, with no error anywhere. Verified on the cluster that Elasticsearch does
+highlight `match_only_text`, so this was the selector being wrong rather than the
+engine refusing. The fix selects the text family; two tests pin it.
+
+This is the same defect class the module's own comment already records — "reading
+top-level `properties` only meant the feature mostly did not fire on the logging
+mappings it existed for" — with a new cause.
+
+### 2. The guardrail smoke check could never pass
+
+Pre-existing, and unrelated to the client bump: `smoke.mjs` asserted that
+`delete_index` refuses a wildcard, then returned the refusal unchanged. A refusal
+carries `isError: true`, which `failed()` reads as a failure like any other, so a
+working guardrail was reported as a broken one. The check now states its
+assertion and hands back only the verdict — and additionally requires the flag,
+which the old version ignored.
+
+### 3. Free-text search did not reach stack traces
+
+`logQuery.ts` carried a comment saying "a stack-trace-only match is still the
+event the caller was looking for", while the `multi_match` field list held only
+`message` and `error.message`. The comment described an intent the code did not
+implement. `error.stack_trace.text` is now in the list — the `.text` multi-field,
+not the parent, which is keyword-family and would have to match an entire trace
+exactly.
+
+One nuance came out of the cluster and is now in the tool description, because a
+model would otherwise draw the wrong conclusion: the standard analyser keeps a
+dotted Java name as **one** token, so `java.lang.OutOfMemoryError` matches and
+`OutOfMemoryError` does not. The qualified form is what `error.type` holds and
+what `error_summary` prints, so the natural workflow works.
+
+### Still not verified
+
+- Authentication against a real cluster or gateway, including the corrected
+  bearer-header injection: the container runs with `xpack.security.enabled=false`.
 - TLS with a real CA through the renamed `tls` option.
+- Multi-node behaviour: failover, `nodes[]`, and shard-level diagnostics on a
+  cluster that has more than one node.
 
-Those are exactly the class of failure that broke 7→8 upgrades historically, so
-the residual risk is real and not merely formal. `pnpm run smoke` against a 9.x
-cluster is the check that closes it, and it should be run before a tag is pushed.
+One environment note worth keeping: ES 9 ships a built-in `logs` index template
+that creates **data streams only**, so a plain index cannot be created under
+`logs-*`. It does not affect the tools, which only read, but it does mean a 9.x
+deployment's ECS logs are probably a data stream rather than an index.
 
 ## Follow-up work this migration deliberately excluded
 
 - **ES|QL and data-stream tools.** 9.x makes them available; each deserves its
   own spec, and adding them here would have mixed a port with a feature so that
   a failing test no longer told you which.
-- **ECS 1.12+ field types.** The tools assume ECS 1.x typing. Under the 7.8
-  target that was a hard constraint; on 9.x it is a conservative choice about the
-  *data*, since these tools never own the mapping. A deployment whose logs are
-  ECS 1.12+ could group errors by message and get a cheaper `error_summary`.
 - **Removing `processSafetyNet.ts`**, once someone is willing to decide that the
   artifact cannot recur.
 - **The `ES_ECS_TOOLS` schema-cost figure in `CLAUDE.md`** is still measured by
   hand, because `scripts/measure-output.mjs` does not cover that configuration.
-- **The M8ven badge in `README.md`** still carries the slug
-  `agrica-elasticsearch7-mcp-1yus5i`. That identifier belongs to an external
-  service and cannot be renamed from here.
+- **Authentication and TLS against a real cluster**, which the container used
+  here cannot exercise: it runs with `xpack.security.enabled=false` and no
+  certificate. This is the one gap in the live verification that matters, because
+  the bearer-header injection was corrected during this work.
+
+### Closed since
+
+- **ECS 1.12+ field types — done.** The tools now assume current ECS typing, and
+  the claim made when this was deferred was **wrong**: grouping errors by message
+  is *not* what the newer typing buys, because `match_only_text` has no
+  doc_values and no `keyword` sub-field, exactly like the `text` it replaced.
+  What it does buy is `error.stack_trace`: `wildcard` rather than
+  `keyword`/`ignore_above`, so aggregating it no longer drops long traces
+  silently, and its `.text` multi-field makes stack traces searchable.
+- **The M8ven badge — removed.** It carried the slug
+  `agrica-elasticsearch7-mcp-1yus5i`, which identifies the `elasticsearch7-mcp`
+  project on an external service, so it did not belong on this repository at all.
