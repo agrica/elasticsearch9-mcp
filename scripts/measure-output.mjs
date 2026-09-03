@@ -250,6 +250,20 @@ for (const [label, flags] of [
   ["data only (default)", {}],
   ["+ ES_ADMIN_TOOLS", { adminTools: true }],
   ["+ ES_ALLOW_DESTRUCTIVE (both)", { adminTools: true, allowDestructive: true }],
+  // ECS needs its pattern, or the config refuses to validate — which is the
+  // whole point of that .superRefine.
+  ["+ ES_ECS_TOOLS", { ecsTools: true, ecsIndexPattern: "logs-app-*" }],
+  ["+ ES_ESQL_TOOLS", { esqlTools: true }],
+  [
+    "everything on",
+    {
+      adminTools: true,
+      allowDestructive: true,
+      ecsTools: true,
+      ecsIndexPattern: "logs-app-*",
+      esqlTools: true,
+    },
+  ],
 ]) {
   // Port 1 cannot be bound, so nothing is contacted: listing tools never
   // reaches Elasticsearch.

@@ -18,7 +18,7 @@ This server connects agents to your Elasticsearch data using the Model Context P
 
 ## Feature Overview
 
-Tools come in three sets. Only the first is always exposed; the other two are
+Tools come in five sets. Only the first is always exposed; the other four are
 opt-in through an environment variable, so a production deployment can offer
 diagnostics without offering deletes. Gating happens at registration: a disabled
 tool never appears in `tools/list`, so the model cannot call it and it costs
@@ -31,7 +31,7 @@ nothing in the agent's context.
 * `cluster_info`: cluster name, Elasticsearch version and build flavour
 
 #### Index operations
-* `list_indices`: list indices, filtered by an Elasticsearch wildcard (`log-*`)
+* `list_indices`: list indices and data streams, filtered by an Elasticsearch wildcard (`log-*`). A data stream is reported by its logical name — the only name that can be queried — with its backing indices folded away unless `verbose` is set. **Surface change:** backing indices used to be listed by default; see [Surface changes](#surface-changes).
 * `create_index`: create an index with optional settings and mappings
 * `reindex`: copy an index, optionally filtered by a query or transformed by a script
 * `get_aliases`: which aliases point at which indices
@@ -103,7 +103,7 @@ wrong data.
 * `log_histogram`: counts per time bucket, to see when something started, peaked or stopped. The bucket width is derived from the window, and empty buckets are kept because a gap is part of the answer
 * `error_summary`: errors grouped by `error.type`, with counts, first and last occurrence, affected services and a sample message
 * `trace_request`: one request across every service that handled it, oldest first, with the chain of services it travelled through and its failing events. Matches `trace.id` **or** `http.request.id`, so it works whether or not your stack emits distributed traces
-* `top_values`: the most frequent values of a field — what your cluster actually indexes, before you filter on a guess
+* `top_values`: the most frequent values of a field — what your cluster actually indexes, before you filter on a guess. Runs as an ES|QL `STATS` query, which answers on an analysed field instead of refusing it (**surface change**, see [Surface changes](#surface-changes)); it warns instead, when nearly every event turns out to have its own value
 
 > [!TIP]
 > **`env` matters on a shared logging cluster.** Where several environments are
@@ -148,10 +148,53 @@ wrong data.
 > tokenisation: a dotted Java name indexes as **one** token, so search
 > `java.lang.OutOfMemoryError`, not `OutOfMemoryError`.
 
-Enabling this set adds about **12.5 KB** to the `tools/list` response every
-session — measured, 13 473 bytes for 17 tools against 26 303 for 22 — which is
-why it is a flag: a cluster whose logs are not in ECS would pay for five tool
-schemas that can only return nothing.
+Enabling this set adds about **12.9 KB** to the `tools/list` response every
+session — measured with `pnpm run measure`, 13 793 bytes for 17 tools against
+26 669 for 22 — which is why it is a flag: a cluster whose logs are not in ECS
+would pay for five tool schemas that can only return nothing.
+
+### `ES_ESQL_TOOLS=true` — ES|QL query (read-only)
+
+One tool, `esql_query`, for a cluster on at least a basic licence — verified on
+a live 9.1.0 container, where `_xpack?categories=features` reports ES|QL as
+`available=true enabled=true`. It runs whatever ES|QL query the model writes
+and returns the resulting table.
+
+Five things the tool description states, because a caller gets each one wrong
+without being told:
+
+* **It is read-only.** No command in the ES|QL language writes — measured by
+  provoking the parser with an invented command, whose error enumerates all 17
+  real ones (`change_point, enrich, completion, dissect, eval, grok, limit,
+  sample, sort, stats, where, fork, lookup, mv_expand, drop, keep, rename`),
+  none of which is a write.
+* **`FROM` reaches an index, a wildcard, an alias, or a data stream by its
+  logical name** — the same name `list_indices` cannot show unless `verbose`
+  is set. This is the one way a model can query a data stream by the name it
+  is actually allowed to use.
+* **There is no highlighting.** `unknown field [highlight]` — measured, not
+  assumed. `search`'s automatic highlighting stays where it is; it cannot move
+  here.
+* **Without an explicit `LIMIT` the answer stops at 1 000 rows and still
+  reports itself complete.** Measured: 1 500 documents, no `LIMIT`, 1 000 rows
+  back, `is_partial: false`. The tool detects this case and says so, naming an
+  explicit `LIMIT` (up to **10 000** — `esql.query.result_truncation_max_size`)
+  or a `STATS` aggregation as the way out.
+* **`COMPLETION` needs an inference endpoint, which a basic licence refuses
+  outright** — `security_exception: current license is non-compliant for
+  [inference]`, measured against a live cluster.
+
+`esql_query` declares an `outputSchema` and returns `structuredContent`,
+making it the **fifth** tool to do so — see [Result size](#result-size), which
+otherwise limits this to four. The reason: an ES|QL result is a typed table by
+construction (`columns: [{name, type}]` and rows of values), which is exactly
+the shape that rule exists to reward rather than the shape it was written to
+turn away — and the schema is paid for only in a session where `ES_ESQL_TOOLS`
+is on.
+
+Measured cost: `tools/list` grows from 13 793 bytes (17 tools) to 15 447 (18)
+— **1 654 bytes**, about 413 tokens, for one tool with a five-field output
+schema.
 
 ### How It Works
 
@@ -317,14 +360,16 @@ The Elasticsearch MCP Server supports configuration options to connect to your E
 | `ES_ALLOW_DESTRUCTIVE` | `true` to also expose the irreversible tools. Default off. | No |
 | `ES_ECS_TOOLS` | `true` to also expose the ECS log search tools. Default off. | No |
 | `ES_ECS_INDEX_PATTERN` | Index pattern the ECS log tools query, e.g. `logs-app-*`. **No default**: with `ES_ECS_TOOLS` on and this unset, the server refuses to start. | Only with `ES_ECS_TOOLS` |
+| `ES_ESQL_TOOLS` | `true` to also expose the read-only ES|QL query tool. Default off. | No |
 
 > [!WARNING]
-> `ES_ADMIN_TOOLS`, `ES_ALLOW_DESTRUCTIVE` and `ES_ECS_TOOLS` have **no un-prefixed legacy alias**,
-> unlike the connection variables above. That is deliberate: a bare `ADMIN_TOOLS`
-> or `ALLOW_DESTRUCTIVE` in an environment is far too easy to set by accident for
-> something that decides whether deletes are reachable.
+> `ES_ADMIN_TOOLS`, `ES_ALLOW_DESTRUCTIVE`, `ES_ECS_TOOLS` and `ES_ESQL_TOOLS` have **no
+> un-prefixed legacy alias**, unlike the connection variables above. That is deliberate: a
+> bare `ADMIN_TOOLS` or `ALLOW_DESTRUCTIVE` in an environment is far too easy to set by
+> accident for something that decides whether deletes are reachable.
 >
-> Both accept `true` or `1`; anything else, including an unset variable, means off.
+> All four accept `true` or `1` (case-insensitive, trimmed); anything else, including an
+> unset variable, means off.
 
 ### OAuth2
 
@@ -394,10 +439,36 @@ Four tools — `list_indices`, `list_shards`, `get_index_settings` and
 `get_mappings` — also return their answer as typed structured output, so a
 client can read the rows instead of parsing the text. It is assembled from
 whatever room the readable answer left, and reports `returned` against `total`
-so a partial listing is visible as a number.
+so a partial listing is visible as a number. `esql_query` is a **fifth**, behind
+`ES_ESQL_TOOLS`: an ES|QL result is a typed table by construction, which is the
+case that rule exists to reward, and its schema costs bytes only in a session
+where the flag is on.
 
 Run `pnpm run measure` against the built output to see the current figures for
 your own configuration.
+
+### Surface changes
+
+Two changes to tools already published in earlier releases, recorded together
+because this is what a reader most needs told:
+
+* **`list_indices` no longer lists backing indices by default.** It now also
+  calls `indices.getDataStream`, so a data stream appears as an entry in its
+  own right — by the logical name that `search`, `count`, `get_mappings`,
+  `get_index_settings` and `field_caps` can all be pointed at, and that
+  `_cat/indices` never reports. Its backing indices (`.ds-name-2026.09.03-000001`)
+  fold behind `verbose`: a year of daily logs is 365 of them, and listing them
+  by default would bury the one useful new line in 365 unqueryable ones.
+* **`top_values` answers on an analysed field instead of refusing it.** It now
+  runs an ES|QL `STATS` query rather than a `terms` aggregation, and ES|QL
+  aggregates `text`, `match_only_text`, and a `keyword` with
+  `doc_values: false` — all three of which the query DSL refused, which is what
+  the old "analysed text" refusal message was translating. There is no longer
+  an error to translate, so in its place the tool warns when nearly every event
+  has its own value (cardinality, not the mapping, is the test): verified on a
+  live cluster, a field with 2 distinct values across 40 events reports
+  categories silently, while one with 40 distinct across 40 carries the
+  warning and still answers.
 
 ### Labelling several instances
 
@@ -566,7 +637,7 @@ client owns its stdin and stdout.
 | `Server error: ... ES_ECS_INDEX_PATTERN is required` | `ES_ECS_TOOLS` is on with no pattern. There is deliberately no default — set it to the pattern holding your ECS logs. |
 | Every tool times out, and `ES_HOST` carries a path prefix such as `https://host/es/` | A reverse proxy that maps only some request paths under the prefix will time out on the rest. Map the whole prefix through to the cluster, and check the proxy's own logs for the paths it rejected. |
 | `search_logs` returns nothing, with no error | A keyword filter did not match the indexed spelling. `service.name`, `log.level` and the rest are exact and case-sensitive; run `top_values` on the field to see the real values. |
-| `top_values` refuses a field as "analysed text" | Aggregations need a keyword. Try `<field>.keyword`, or ask `field_caps` which fields the pattern reports as aggregatable. |
+| `top_values` warns that a field looks like free text or an identifier | It still answers — it no longer refuses an analysed field (see [Surface changes](#surface-changes)) — but nearly every event has its own value, so the values are individual rather than groups. Ask `field_caps` which fields the pattern reports as aggregatable if you wanted a category instead. |
 | `Refusing to act on the pattern "logs-*"` | Working as intended: destructive tools take one concrete index name, never a pattern, even with the flag on. |
 | A connection error mentioning the product check | The cluster is 7.x, or unreachable. The 9.x client requires the `x-elastic-product` response header, which a 7.x server does not send. This build talks to 8.x and 9.x only. |
 

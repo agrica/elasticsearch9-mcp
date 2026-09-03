@@ -14,7 +14,7 @@ MCP (Model Context Protocol) server that exposes an Elasticsearch cluster as too
 nvm use               # Node 24.19.0 (.nvmrc) — the active LTS, which @types/node tracks
 pnpm install          # pnpm ONLY — see the lockfile note below
 pnpm run build        # tsc + chmod +x dist/*.js
-pnpm test             # vitest run - 348 tests, mocked at the client connection layer
+pnpm test             # vitest run - 387 tests, mocked at the client connection layer
 pnpm run test:watch   # vitest in watch mode
 pnpm run typecheck    # tsc --strict over src, test and root files (vitest does NOT type-check)
 pnpm run watch        # tsc --watch
@@ -89,12 +89,12 @@ Moving between the two means re-migrating every tool, not bumping a version numb
 Three layers, deliberately thin:
 
 1. **`index.ts`** — bootstrap only: `loadConfigFromEnv()` → `StdioServerTransport` → `createElasticsearchMcpServer()` → connect, plus SIGINT shutdown.
-2. **`src/server.ts`** — composition only. Constructs one shared `@elastic/elasticsearch` `Client`, calls the three register modules according to the config flags, and re-exports all tool functions — that re-export block is what `scripts/smoke.mjs` and any library consumer import.
-3. **`src/register/*.ts`** — the registration points, one per tool set (see below). Each declares its tools via `server.registerTool(name, { title, description, inputSchema, outputSchema?, annotations }, handler)`; handlers are one-liners forwarding to a tool function with `esClient` as the first argument. Two shared modules sit beside them: `schemas.ts` (the `indexName` / `requiredText` validators) and `outputSchemas.ts` (the four output schemas, collected so their shared `total` / `returned` / `omitted` shape is visible at a glance).
+2. **`src/server.ts`** — composition only. Constructs one shared `@elastic/elasticsearch` `Client`, calls the five register modules according to the config flags, and re-exports all tool functions — that re-export block is what `scripts/smoke.mjs` and any library consumer import.
+3. **`src/register/*.ts`** — the registration points, one per tool set (see below). Each declares its tools via `server.registerTool(name, { title, description, inputSchema, outputSchema?, annotations }, handler)`; handlers are one-liners forwarding to a tool function with `esClient` as the first argument. Two shared modules sit beside them: `schemas.ts` (the `indexName` / `requiredText` validators) and `outputSchemas.ts` (the five output schemas, collected so their shared `total` / `returned` / `omitted` shape is visible at a glance).
 4. **`src/auth/*.ts`** — authentication that is not the cluster's own: `oauth2.ts` (the token), `clientSource.ts` (which client a tool is handed). Nothing below this layer knows a token exists.
 5. **`src/tools/*.ts`** — one file per capability, exporting plain async functions `(esClient, ...args)`. They hold all ES interaction and all response formatting.
 
-### Three tool sets, gated at registration
+### Five tool sets, gated at registration
 
 | Module | Flag | Contents |
 |---|---|---|
@@ -102,6 +102,7 @@ Three layers, deliberately thin:
 | `register/adminTools.ts` | `ES_ADMIN_TOOLS` | 8 read-only diagnostic tools |
 | `register/destructiveTools.ts` | `ES_ALLOW_DESTRUCTIVE` | 4 irreversible tools |
 | `register/ecsTools.ts` | `ES_ECS_TOOLS` | 5 read-only ECS log tools |
+| `register/esqlTools.ts` | `ES_ESQL_TOOLS` | 1 read-only ES|QL tool |
 
 The gate is **registration, not a runtime check**: a tool that is never registered is absent from `tools/list`, so the model cannot call it and it costs nothing in the caller's context. Do not "simplify" this into a guard inside the handler — that would put every destructive tool's schema back into the context of every production agent.
 
@@ -153,24 +154,73 @@ ECS, behind `ES_ECS_TOOLS`. Four things about it are load-bearing:
   (1m over 30 days is 43 200) and one fragment per bucket made the result outgrow
   the budget by the count of its own fragments.
 
-Measured cost of the set: `tools/list` goes from 13 473 bytes (17 tools) to
-26 303 (22), so the flag buys back **12.5 KB** per session for a deployment whose
-logs are not in ECS. Most of that is structural - twelve shared filters described
-once per tool - not prose. The set grew by 3 863 bytes when
-`trace_request` was added: 2 654 for the tool itself, and 1 209 for `env` and
-`requestId` joining the shared block — which is what a filter costs once five
-tools each describe it.
+Measured cost of the set, with `pnpm run measure`: `tools/list` goes from
+13 793 bytes (17 tools, `data only (default)` row) to 26 669 (22 tools,
+`+ ES_ECS_TOOLS` row), so the flag buys back **12.9 KB** per session for a
+deployment whose logs are not in ECS. Most of that is structural - twelve
+shared filters described once per tool - not prose. The set grew by 3 863
+bytes when `trace_request` was added: 2 654 for the tool itself, and 1 209 for
+`env` and `requestId` joining the shared block — which is what a filter costs
+once five tools each describe it.
 
-`scripts/measure-output.mjs` does not cover this configuration, so the two figures
-above were taken by hand: pipe the CI handshake into `node dist/index.js` with and
-without `ES_ECS_TOOLS`, and measure `JSON.stringify(result)` of the `tools/list`
-response. They were re-measured after the 9.x migration. Worth adding to the
-script, since it is the one number the flag exists to justify.
+`scripts/measure-output.mjs` covers this configuration directly, in the same
+loop that measures `ES_ADMIN_TOOLS` and `ES_ALLOW_DESTRUCTIVE` — it passes
+`ecsTools: true` alongside the `ecsIndexPattern` the `.superRefine` guard
+requires. That retires a standing follow-up: this figure used to be taken by
+hand, piping the CI handshake into `node dist/index.js` with and without
+`ES_ECS_TOOLS` and measuring `JSON.stringify(result)` of the `tools/list`
+response, because the script did not yet cover the configuration.
 
 `field_caps` and `analyze` live in the **data** set rather than the diagnostic
 one: `get_mappings` is already there and `field_caps` answers the same question
 across an index pattern, so separating them would be the incoherence that moved
 `delete_index_template`. The cost is that every deployment pays for their schemas.
+
+### ES|QL, and the internals it moved
+
+`src/tools/esql.ts` is a fifth tool set, behind `ES_ESQL_TOOLS`: one tool,
+`esql_query`, registered by `src/register/esqlTools.ts`. It is read-only —
+measured on a live 9.1.0 container, not assumed: the parser's own error for an
+invented command enumerates all 17 real ones, none of which writes — so, like
+the diagnostic set, it is safe to enable in production. It is gated anyway,
+because the tool costs real schema bytes in every session and assumes the
+caller knows a query language. See
+`docs/superpowers/specs/2026-09-03-elasticsearch-9x-capabilities-design.md` for
+the full set of measurements this tool and `top_values` rest on.
+
+Two behavioural facts a future reader would otherwise have to re-derive:
+
+- **ES|QL aggregates fields the query DSL refuses.** `STATS ... BY field`
+  groups on `text`, on `match_only_text`, and on a `keyword` mapped with
+  `doc_values: false` — all three of which a `terms` aggregation rejects
+  outright, with one of the three error strings `isTextFieldRefusal` used to
+  translate. That is why `src/tools/ecs/topValues.ts` moved to `esql.query`
+  and no longer refuses an analysed field: there is no error left to
+  translate. In its place it warns when the field's cardinality is close to
+  the event count (`entries.length / total >= NEARLY_UNIQUE`, `0.5`) — a test
+  of the data rather than the mapping, which catches a near-unique keyword
+  such as `trace.id` exactly as well as it catches an analysed `message`
+  field.
+- **`EsqlQueryRequest.filter` takes Query DSL, and really applies it.**
+  Verified on 9.1.0 with a control — a non-matching filter empties the
+  result. That is how `topValues` reaches an ES|QL query with the twelve
+  shared ECS filters, untranslated, through `filter` rather than a hand-built
+  `WHERE` clause: `buildLogQuery` is reused unchanged.
+
+One more worth carrying forward: `sum_other_doc_count` has no ES|QL
+equivalent — after `SORT n DESC | LIMIT n` there is no residual — so
+`topValues` queries the ceiling (`ESQL_MAX_ROWS`, 10 000) rather than the
+requested `size`, and computes the top slice and the residual client side. At
+that ceiling the intermediate result is itself truncated, so the totals it
+reports become floors rather than counts, and the tool says so rather than
+reporting a number it cannot stand behind.
+
+A typing trap for whoever touches this next: the real response carries
+`documents_found` and `values_loaded`, and `EsqlEsqlResult` declares neither —
+the mirror image of the `_cat` camelCase aliases, which are declared and
+`undefined` at runtime. Here the fields are real and undeclared. Do not read
+them; `took` and the row count answer the same question and are both on the
+type.
 
 ### The tool contract
 
@@ -186,7 +236,7 @@ Tools **never throw**:
 
 Errors are caught, logged with `console.error`, and returned as a `text` fragment beginning with `Error:`. This is intentional — the calling model must see the failure as readable content rather than a transport-level exception. Preserve this pattern in new tools; a throw would surface as an opaque MCP error. `scripts/smoke.mjs` depends on it too: it detects failures by scanning fragments for that prefix, and treats an actual exception as a contract violation.
 
-Results are formatted as human/LLM-readable text (multiple fragments: a summary fragment first, then details), not as raw JSON blobs. Four tools additionally carry a typed `structuredContent` — see below.
+Results are formatted as human/LLM-readable text (multiple fragments: a summary fragment first, then details), not as raw JSON blobs. Five tools additionally carry a typed `structuredContent` — see below.
 
 ### MCP conformance: what the specification requires and what this server does
 
@@ -194,10 +244,10 @@ Audited against the 2025-06-18 specification, and re-checked against 2025-11-25 
 
 Worth knowing before anyone reaches for the MCP authorization specification: it does not apply here, by its own terms. "Implementations using an STDIO transport **SHOULD NOT** follow this specification, and instead retrieve credentials from the environment." Its OAuth apparatus governs the *client → server* axis over HTTP; `ES_OAUTH_*` is the other axis, server → upstream API, which the same page provides for explicitly ("it may act as an OAuth client to them... a separate token"). The accompanying MUST NOT — never pass the client's token through — holds by construction here, and must keep holding: forwarding a caller-supplied token would be the token passthrough anti-pattern.
 
-- **`isError: true` on every failure.** The specification separates protocol errors (JSON-RPC) from *tool execution* errors, which are results carrying `isError`. `toolError()` and `toolRefusal()` both set it; success omits it, since the protocol defaults it to false. A guardrail refusal counts as a failure — reporting it as a success would let a model conclude a delete had happened. `test/toolContract.test.ts` asserts the flag for all 33 tools; removing it from `toolResult.ts` fails 52 tests across ten files.
+- **`isError: true` on every failure.** The specification separates protocol errors (JSON-RPC) from *tool execution* errors, which are results carrying `isError`. `toolError()` and `toolRefusal()` both set it; success omits it, since the protocol defaults it to false. A guardrail refusal counts as a failure — reporting it as a success would let a model conclude a delete had happened. `test/toolContract.test.ts` asserts the flag for all 34 tools in its `TOOLS` table, plus `cluster_info` tested separately (the one route `failEveryRoute` leaves alive for the product check); removing it from `toolResult.ts` fails tests across many more files than that one.
 - **Every tool carries `annotations` and a `title`, via `registerTool`.** `server.tool()` is deprecated in SDK 1.30 and cannot pass either. The hints are what a client reads to decide whether to ask the user first, so they are the client-side counterpart of the registration gating — not a replacement for it, since the specification tells clients to distrust annotations from an untrusted server. `idempotentHint` is claimed only where repeating the identical call really leaves the same state: `create_index` fails when the index exists, `delete_index` 404s once it is gone, and `bulk` without an id field creates new documents each time — all four are annotated `false`, and a test enforces that.
-- **Cancellation is bound to the client, not threaded through the tools.** See `src/cancellable.ts`. `withCancellation(esClient, extra.signal)` returns a Proxy that merges `{ signal }` into each call's *options* argument — `TransportRequestOptions.signal` is supported in 9.x, where the 7.x client had only `.abort()` on the returned promise (which is why `src/abortable.ts` is gone). The register modules are the only place that applies it. The merge must not become a set: four tools pass `{ ignore: [404] }`, and replacing their options would turn "document not found" into an `Error:` fragment. `child` and `close` are excluded by name, since neither takes `(params, options)`. The alternative — a trailing `signal` parameter on all 43 tool functions — would have changed every public signature that `src/server.ts` re-exports, to say one thing about the client rather than about the arguments.
-- **Structured output on four tools, and only four.** `list_indices`, `list_shards`, `get_index_settings` and `get_mappings` declare an `outputSchema` (`src/register/outputSchemas.ts`) and return `structuredContent`. The pair is not optional: the SDK rejects a *successful* result that omits the payload once a schema is declared — `validateToolOutput` in `server/mcp.js`, which skips the check when `isError` is set, so the failure paths are exempt but the friendly not-found branches are not. `test/outputSchemas.test.ts` parses each tool's real payload with its declared schema, because a mismatch surfaces as a protocol error rather than a tool result. Four rather than twenty-six, because a schema is paid for in every session's `tools/list` and earns it only where a caller would otherwise parse prose: `search` hits are documents of arbitrary shape, `reindex` returns a task id, and a schema saying `object` costs bytes to say nothing.
+- **Cancellation is bound to the client, not threaded through the tools.** See `src/cancellable.ts`. `withCancellation(esClient, extra.signal)` returns a Proxy that merges `{ signal }` into each call's *options* argument — `TransportRequestOptions.signal` is supported in 9.x, where the 7.x client had only `.abort()` on the returned promise (which is why `src/abortable.ts` is gone). The register modules are the only place that applies it. The merge must not become a set: four tools pass `{ ignore: [404] }`, and replacing their options would turn "document not found" into an `Error:` fragment. `child` and `close` are excluded by name, since neither takes `(params, options)`. The alternative — a trailing `signal` parameter on all 35 tool functions — would have changed every public signature that `src/server.ts` re-exports, to say one thing about the client rather than about the arguments.
+- **Structured output on five tools, and only five.** `list_indices`, `list_shards`, `get_index_settings`, `get_mappings` and `esql_query` declare an `outputSchema` (`src/register/outputSchemas.ts`) and return `structuredContent`. The pair is not optional: the SDK rejects a *successful* result that omits the payload once a schema is declared — `validateToolOutput` in `server/mcp.js`, which skips the check when `isError` is set, so the failure paths are exempt but the friendly not-found branches are not. `test/outputSchemas.test.ts` parses each tool's real payload with its declared schema, because a mismatch surfaces as a protocol error rather than a tool result. Five rather than twenty-six, because a schema is paid for in every session's `tools/list` and earns it only where a caller would otherwise parse prose: `search` hits are documents of arbitrary shape, `reindex` returns a task id, and a schema saying `object` costs bytes to say nothing. `esql_query` is the deliberate exception that proves that rule rather than breaking it: an ES|QL result is a typed table by construction — `columns: [{name, type}]` naming a type once per column, `rows` carrying values only — which is precisely the case the four-tool rule was written to reward, and its cost is paid only in a session where `ES_ESQL_TOOLS` is on.
 - **`src/processSafetyNet.ts` tolerates exactly one stray error, and no longer has a known case.** It was built for a 7.x artifact: aborting a request made that client emit a second `RequestAbortedError` outside any promise chain, from the `product-check` EventEmitter callback in `Transport.js`, and unowned it would end the process and take the whole stdio session with it. The 9.x product check is a response-header check, so that path is gone — running the whole suite logs the net's message **zero** times. It is kept because it costs nothing and the failure it prevents is losing a session; if you remove it, do so deliberately rather than because it looked unused. Only that error *name* passes; anything else is logged and exits non-zero. Do not widen this into a general handler.
 
 Two things the specification asks for that this server does not do:
@@ -314,7 +364,7 @@ Keep the zod parameter order and the tool function's positional parameter order 
 
 `ES_INSTANCE_LABEL` is free text and purely cosmetic — it becomes `serverInfo.title` (`Elasticsearch 9.x — production`) and is echoed to stderr at startup. It exists because a real `mcpServers` block usually declares this server once per cluster, and without it a client shows two identically named servers. It has no effect on behaviour: do not make anything depend on it, in particular not the destructive gate, which is `ES_ALLOW_DESTRUCTIVE` and nothing else.
 
-`ES_ADMIN_TOOLS`, `ES_ALLOW_DESTRUCTIVE` and `ES_ECS_TOOLS` accept `true` or `1` (case-insensitive, trimmed); anything else, unset included, is off. They deliberately have **no un-prefixed fallback** — an ambient `ADMIN_TOOLS` deciding whether deletes are reachable is exactly the `USERNAME` hazard below, with worse consequences.
+`ES_ADMIN_TOOLS`, `ES_ALLOW_DESTRUCTIVE`, `ES_ECS_TOOLS` and `ES_ESQL_TOOLS` accept `true` or `1` (case-insensitive, trimmed); anything else, unset included, is off. They deliberately have **no un-prefixed fallback** — an ambient `ADMIN_TOOLS` deciding whether deletes are reachable is exactly the `USERNAME` hazard below, with worse consequences.
 
 Note when developing on Windows: `process.env.USERNAME` is always set by the OS, so the legacy `USERNAME` fallback silently picks up your Windows account name. It's harmless today only because the password stays empty and the `username && password` guard fails — keep that guard intact.
 
@@ -336,3 +386,5 @@ Config is validated lazily: `ConfigSchema.parse()` runs inside `createClientOpti
 - `get_mappings` answers with a **flattened field listing** — one `path: type` line per leaf field, dotted, nested and multi-fields included — and the raw mapping as trimmable detail. **Surface change**, and the reason is the same as everywhere else: it used to return the whole mapping pretty-printed and nothing else, unbudgeted, which is around 80 KB on a thousand-field logging index. It was the one unbounded tool in the default set that the first output-budget pass missed, because it had never been measured.
 - `get_index_template` passes `{ ignore: [404] }`, so a missing named template yields the "No template found" message instead of an `Error:` fragment. Elasticsearch answers 404 there, not an empty list — without the option that friendly message was unreachable code.
 - `list_indices` passes `pattern` straight to `cat.indices`, so it is an ES **wildcard** (`log-*`), defaulting to `*` — the tool description used to claim regex support, and `test/server.test.ts` now fails if that claim comes back. It requests `bytes: "b"` and reads the dotted keys `docs.count` / `store.size`: the camelCase aliases in `estypes` are type-level only and `undefined` at runtime.
+- `src/tools/ecs/topValues.ts` runs an ES|QL `STATS` query rather than a `terms` aggregation. **Surface change:** it used to refuse an analysed field, translating one of three DSL fielddata error strings into advice; it now answers, because ES|QL aggregates `text`, `match_only_text` and a `doc_values: false` keyword without complaint, so there is no error left to translate. In its place it warns when nearly every event has its own value. See "ES|QL, and the internals it moved" above for both facts this rests on.
+- `list_indices` also calls `indices.getDataStream`, and reports each data stream as a first-class entry by its logical name — the name `search`, `count`, `get_mappings`, `get_index_settings` and `field_caps` can all be queried with, and the one name `_cat/indices` never reports; it reports only the backing index, `.ds-name-2026.09.03-000001`, whether or not the pattern matches. **Surface change:** backing indices are hidden unless `verbose` is set — a year of daily logs is 365 of them, and listing them by default would bury the one useful new line in 365 unqueryable ones, which is exactly what `verbose` already means everywhere else in this tool. The structured payload gains two keys, not the one the design predicted: `dataStreams` and `dataStreamsOmitted`. The second exists because nothing bounds how many data streams a cluster can have, so they are fitted against the byte budget with priority over index rows rather than included on trust; `total`, `returned` and `omitted` continue to describe `indices` alone. `list_shards` is unchanged — a shard belongs to its backing index physically, so that stays the right unit there, and the data stream is named in the summary line only.
