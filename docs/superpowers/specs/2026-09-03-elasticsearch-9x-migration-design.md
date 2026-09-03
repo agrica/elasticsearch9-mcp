@@ -16,7 +16,7 @@ whose reasons have been deleted is a guard nobody trusts.
 
 | Question | Decision |
 |---|---|
-| Keep 7.x working too? | **No.** 9.x only, clean break. 7.x users stay on `agrica/elasticsearch7-mcp`, which is maintained; the `v0.4.1` tag here is only the snapshot this port started from. Dual support would mean abandoning the precise `estypes` typing on every tool, because the two clients' generated types are mutually incompatible, and maintaining two sets of mocks. |
+| Keep 7.x working too? | **No.** 9.x only, clean break. 7.x users stay on `agrica/elasticsearch7-mcp`, which is maintained; the snapshot this port started from is tagged here as `port-base-0.4.1` (not `v0.4.1` — see `CLAUDE.md`, that name would publish the 7.x package out of this repository). Dual support would mean abandoning the precise `estypes` typing on every tool, because the two clients' generated types are mutually incompatible, and maintaining two sets of mocks. |
 | Scope | **Port at identical surface.** The 34 tools keep their names, signatures and rendering. `tools/list` must come out unchanged. ES\|QL and data-stream tools, which 9.x would make possible, are deliberately not in this change. |
 | Verification | Mocked tests plus `typecheck` first, with no real cluster — then, once Docker was available, a live `elasticsearch:9.1.0` container. The live run is what found three further defects; see *Verified against a real cluster*. |
 | Package identity | `@agrica/elasticsearch7-mcp` → `@agrica/elasticsearch9-mcp`, version `0.5.0`, binary `elasticsearch9-mcp`. The scope must equal the repository owner or GitHub Packages answers 403. |

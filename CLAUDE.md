@@ -82,7 +82,7 @@ The client is pinned to `@elastic/elasticsearch` `^9.5.1`. **Do not "downgrade" 
 - It negotiates `compatible-with=9` media types, which an older server rejects.
 - Requests take their body as **top-level fields** and responses come back **unwrapped**; the 7.x client did the opposite of both.
 
-Moving between the two means re-migrating every tool, not bumping a version number: the bump produced 110 type errors across 29 files. A 7.x cluster belongs on `agrica/elasticsearch7-mcp`, which is maintained separately; the `v0.4.1` tag here is only the frozen snapshot this port started from.
+Moving between the two means re-migrating every tool, not bumping a version number: the bump produced 110 type errors across 29 files. A 7.x cluster belongs on `agrica/elasticsearch7-mcp`, which is maintained separately. The point this port started from is tagged here as **`port-base-0.4.1`**, not `v0.4.1`, and the name is a safety measure: `release.yml` triggers on `v*`, and all three of its guards pass at that commit — the scope matches the owner, and the tag would match *that commit's own* `package.json` — so a `v0.4.1` tag here would publish `@agrica/elasticsearch7-mcp@0.4.1` out of this repository. `git describe --tags` finds the tag whatever its prefix, which is all the release-notes step needs.
 
 ## Architecture
 
