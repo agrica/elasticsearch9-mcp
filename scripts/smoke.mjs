@@ -129,7 +129,7 @@ async function check(label, run) {
     // A throw here is itself a finding: the tool contract forbids it.
     failures++;
     console.error(
-      `  FAIL (exception, ce qui viole le contrat des outils): ${
+      `  FAIL (exception, which violates the tool contract): ${
         error instanceof Error ? error.message : String(error)
       }`
     );
@@ -217,7 +217,7 @@ try {
   );
 } catch (error) {
   console.error(
-    `Impossible de joindre le cluster : ${
+    `Could not reach the cluster: ${
       error instanceof Error ? error.message : String(error)
     }`
   );
@@ -331,7 +331,7 @@ if (!writePrefix) {
   console.log(
     "\nThe write tools (create_index, create_mapping, bulk, reindex, templates) were not exercised."
   );
-  console.log("Pour les exercer sur des index jetables : --write <prefix>");
+  console.log("To exercise them against throwaway indices: --write <prefix>");
 } else {
   const target = `${writePrefix}-src`;
   const copy = `${writePrefix}-copy`;

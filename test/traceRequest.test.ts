@@ -311,8 +311,8 @@ describe("traceRequest", () => {
 
     const result = await traceRequest(client, PATTERN, ID);
 
-    // Le contexte part sur stderr, pas dans le fragment : un message d'erreur du
-    // client ES peut embarquer les identifiants du noeud. On verifie le contrat.
+    // The context goes to stderr, not into the fragment: an error message from the
+    // ES client can carry node credentials. What is asserted here is the contract.
     expect(hasErrorFragment(result)).toBe(true);
     expect(result.isError).toBe(true);
   });
