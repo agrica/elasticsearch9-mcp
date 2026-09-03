@@ -3,11 +3,12 @@ import { textFragment, toolError, toolRefusal, type ToolResult } from "../../too
 import { budgeted } from "../../outputBudget.js";
 import { KEYWORD_FIELDS } from "./fields.js";
 import { buildLogQuery, type LogFilters } from "./logQuery.js";
+import { ESQL_MAX_ROWS } from "../esql.js";
 
 export const DEFAULT_TOP_VALUES = 10;
 export const MAX_TOP_VALUES = 100;
 
-/** The label for documents where the field is absent, for the `error_summary` reason. */
+/** The label for documents where the field is absent. Wording unchanged. */
 const MISSING = "(missing)";
 
 /**
@@ -15,35 +16,32 @@ const MISSING = "(missing)";
  *
  * A suggestion, not a permitted list: the cluster may carry keyword fields ECS
  * never defined, and refusing them would break a legitimate question to guard
- * against a mistake the cluster already reports. They are named in the failure
- * message instead.
+ * against a mistake the cluster already reports.
  */
 const SUGGESTED = Object.values(KEYWORD_FIELDS);
 
 /**
- * Whether the cluster refused because the field is analysed text.
+ * What a field name may contain before it is interpolated into a query.
  *
- * This is the one mistake worth translating. Elasticsearch answers with a
- * 400 about fielddata, which says what it will not do but not what to do
- * instead — and the fix is nearly always the same field with `.keyword`
- * appended, or one of the ECS keyword fields.
+ * ES|QL parameters substitute values, never identifiers, so the field name has
+ * to reach the query as syntax — and this is the only place in this server
+ * where a string the calling model chose does that. The pattern admits what a
+ * field name is made of and nothing else. The blast radius would be bounded
+ * anyway, since no ES|QL command writes, but bounded is not a reason to skip
+ * the check: an injected `| DROP` or `| WHERE` would answer a different
+ * question while looking like an answer to this one.
  */
-function isTextFieldRefusal(error: unknown): boolean {
-  // Both places, because the reason lives in whichever the cluster filled in.
-  // `ResponseError.message` is only the error *type* unless `root_cause` is an
-  // array — verified in lib/errors.js:93-104 — and the sentence naming fielddata
-  // sits in the root cause, so reading the message alone would miss it whenever
-  // Elasticsearch reports the failure through `failed_shards` instead.
-  const message = error instanceof Error ? error.message : String(error);
-  const body = (error as { body?: unknown } | undefined)?.body;
-  const haystack = message + (body === undefined ? "" : JSON.stringify(body));
+const SAFE_FIELD = /^[A-Za-z_@][A-Za-z0-9_.@-]*$/;
 
-  return (
-    haystack.includes("Fielddata is disabled") ||
-    haystack.includes("Text fields are not optimised") ||
-    haystack.includes("fielddata=true")
-  );
-}
+/**
+ * Above this share of distinct values, the field is not a category.
+ *
+ * The query DSL refused an analysed field outright; ES|QL aggregates it, so
+ * the refusal is replaced by a warning — and the test is cardinality rather
+ * than the mapping, which needs no extra round trip and catches a near-unique
+ * keyword such as `trace.id` as well as it catches `message`.
+ */
+const NEARLY_UNIQUE = 0.5;
 
 export async function topValues(
   esClient: Client,
@@ -54,44 +52,85 @@ export async function topValues(
   const built = buildLogQuery(filters);
   if (!built.ok) return toolRefusal(built.reason);
 
+  if (!SAFE_FIELD.test(field)) {
+    return toolRefusal(
+      `"${field}" is not a usable field name. A field name may hold letters, digits, ` +
+        `dots, underscores, hyphens and @. Try one of the ECS keyword fields: ` +
+        `${SUGGESTED.join(", ")}, or ask field_caps what this index pattern reports.`
+    );
+  }
+
   const size = Math.min(Math.max(filters.size ?? DEFAULT_TOP_VALUES, 1), MAX_TOP_VALUES);
 
   try {
-    const response = await esClient.search<unknown>({
-      index: indexPattern,
-      query: built.query,
-      size: 0,
-      aggs: { values: { terms: { field, size, missing: MISSING } } },
+    // The filters travel as Query DSL through `filter`, untranslated: they are
+    // the part of this tool set most expensive to get wrong, and the request
+    // accepts a query container there. Verified on 9.1.0 with a control — a
+    // non-matching filter empties the result, so it really is applied.
+    //
+    // The query asks for the ceiling rather than `size`, because the residual
+    // that replaces `sum_other_doc_count` is the sum over every distinct value:
+    // capping here would make it wrong rather than missing.
+    const response = await esClient.esql.query({
+      query:
+        `FROM ${indexPattern} | STATS n = COUNT(*) BY ${field} ` +
+        `| SORT n DESC | LIMIT ${ESQL_MAX_ROWS}`,
+      filter: built.query,
     });
 
-    const aggregation = response.aggregations?.["values"] as
-      | {
-          buckets?: { key: string | number; doc_count: number }[];
-          sum_other_doc_count?: number;
-        }
-      | undefined;
-    const buckets = aggregation?.buckets ?? [];
-    const others = aggregation?.sum_other_doc_count ?? 0;
+    const rows = response.values ?? [];
+    const distinct = rows.length;
 
-    const matched = response.hits.total;
-    const total = typeof matched === "number" ? matched : matched?.value ?? 0;
+    // `STATS n = COUNT(*) BY f` returns the count first and the grouping key
+    // second, in the order the query names them. A null key is kept — that is
+    // the bucket `terms` used to drop, and it needed a `missing` parameter to
+    // get back.
+    const entries = rows.map((row) => {
+      const key = row[1];
+      return {
+        key: key === null || key === undefined ? MISSING : String(key),
+        count: Number(row[0] ?? 0),
+      };
+    });
+
+    const total = entries.reduce((sum, entry) => sum + entry.count, 0);
+    const shown = entries.slice(0, size);
+    const others = total - shown.reduce((sum, entry) => sum + entry.count, 0);
+
+    // At the ceiling the cluster truncated the groupings, so `total` and
+    // `others` are both floors. Saying "1000 events" there would be a figure
+    // the tool cannot stand behind.
+    const truncated = distinct >= ESQL_MAX_ROWS;
+    const atLeast = truncated ? "at least " : "";
 
     let headline =
-      buckets.length + " distinct values of " + field + " across " + total +
-      " events.\nFilters: " + built.described;
+      `${shown.length} distinct values of ${field} across ${atLeast}${total} events.\n` +
+      `Filters: ${built.described}`;
 
     if (others > 0) {
       headline +=
-        "\n" + others + " events hold a value outside the top " + size +
-        " — raise `size` to see them.";
+        `\n${truncated ? "At least " : ""}${others} events hold a value outside ` +
+        `the top ${size} — raise \`size\` to see them.`;
     }
 
-    const widest = buckets.reduce((width, bucket) => Math.max(width, String(bucket.key).length), 0);
+    if (truncated) {
+      headline +=
+        `\nThis field has at least ${ESQL_MAX_ROWS} distinct values, which is ES|QL's ` +
+        `row ceiling, so the totals above are floors rather than counts.`;
+    } else if (total > 0 && distinct > size && distinct / total >= NEARLY_UNIQUE) {
+      headline +=
+        `\nNearly every event has its own value here (${distinct} distinct across ` +
+        `${total}), so this field reads as free text or an identifier rather than a ` +
+        `category. The values below are individual, not groups. field_caps says which ` +
+        `fields are keywords.`;
+    }
 
-    const lines = buckets.map((bucket) => {
-      const share = total > 0 ? Math.round((bucket.doc_count / total) * 100) : 0;
+    const widest = shown.reduce((width, entry) => Math.max(width, entry.key.length), 0);
+
+    const lines = shown.map((entry) => {
+      const share = total > 0 ? Math.round((entry.count / total) * 100) : 0;
       return textFragment(
-        String(bucket.key).padEnd(widest) + "  " + bucket.doc_count + "  (" + share + "%)"
+        `${entry.key.padEnd(widest)}  ${entry.count}  (${share}%)`
       );
     });
 
@@ -101,14 +140,6 @@ export async function topValues(
       hint: "Lower `size` to return fewer values.",
     });
   } catch (error) {
-    if (isTextFieldRefusal(error)) {
-      return toolRefusal(
-        field + " is an analysed text field, so it cannot be aggregated. Try " +
-          field + ".keyword if the mapping defines that sub-field, or one of the " +
-          "ECS keyword fields: " + SUGGESTED.join(", ") + ". Use field_caps to see " +
-          "which fields this index pattern reports as aggregatable."
-      );
-    }
     return toolError("Top values failed", error);
   }
 }

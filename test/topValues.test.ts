@@ -4,7 +4,6 @@ import {
   capture,
   createMockedClient,
   failEveryRoute,
-  failRouteWith,
   firstRequest,
   hasErrorFragment,
   isFailure,
@@ -12,66 +11,93 @@ import {
 } from "./support/mockClient.js";
 
 const PATTERN = "logs-app-*";
-const ROUTE = { method: "POST", path: "/logs-app-*" };
+const ROUTE = { method: "POST", path: "/_query" };
 
-function values(entries: [string, number][], other = 0, total?: number) {
-  const sum = entries.reduce((accumulator, [, count]) => accumulator + count, 0);
+/**
+ * An ES|QL answer to `STATS n = COUNT(*) BY <field>`.
+ *
+ * The count comes first and the grouping key second, in the order the query
+ * names them — which is what the tool relies on when it reads the rows.
+ */
+function table(entries: [string | null, number][]) {
   return {
-    took: 2,
-    hits: { total: { value: total ?? sum + other, relation: "eq" }, hits: [] },
-    aggregations: {
-      values: {
-        sum_other_doc_count: other,
-        buckets: entries.map(([key, count]) => ({ key, doc_count: count })),
-      },
-    },
+    took: 3,
+    is_partial: false,
+    columns: [
+      { name: "n", type: "long" },
+      { name: "value", type: "keyword" },
+    ],
+    values: entries.map(([key, count]) => [count, key]),
   };
 }
 
 describe("topValues", () => {
-  it("aggregates the requested field, with no documents returned", async () => {
+  it("groups the requested field with STATS", async () => {
     const { client, mock } = createMockedClient();
-    const captured = capture(mock, ROUTE, values([]));
+    const captured = capture(mock, ROUTE, table([]));
 
     await topValues(client, PATTERN, "log.level", {});
     const body = firstRequest(captured).body;
 
-    expect(body.aggs.values.terms.field).toBe("log.level");
-    expect(body.size).toBe(0);
+    expect(body.query).toContain("FROM logs-app-*");
+    expect(body.query).toContain("STATS n = COUNT(*) BY log.level");
+    expect(body.query).toContain("SORT n DESC");
   });
 
-  it("labels documents where the field is absent", async () => {
+  it("carries the shared filters as Query DSL rather than WHERE clauses", async () => {
+    // `filter` on the ES|QL request takes a query container, so the twelve
+    // filters buildLogQuery already produces travel untranslated. Verified
+    // against 9.1.0, control included: a non-matching filter empties the result.
     const { client, mock } = createMockedClient();
-    const captured = capture(mock, ROUTE, values([]));
-
-    await topValues(client, PATTERN, "service.name", {});
-
-    expect(firstRequest(captured).body.aggs.values.terms.missing).toBe("(missing)");
-  });
-
-  it("clamps size to the ceiling", async () => {
-    const { client, mock } = createMockedClient();
-    const captured = capture(mock, ROUTE, values([]));
-
-    await topValues(client, PATTERN, "log.level", { size: 10_000 });
-
-    expect(firstRequest(captured).body.aggs.values.terms.size).toBe(100);
-  });
-
-  it("carries the shared filters through", async () => {
-    const { client, mock } = createMockedClient();
-    const captured = capture(mock, ROUTE, values([]));
+    const captured = capture(mock, ROUTE, table([]));
 
     await topValues(client, PATTERN, "log.level", { service: "billing", since: "6h" });
-    const filters = firstRequest(captured).body.query.bool.filter;
+    const filters = firstRequest(captured).body.filter.bool.filter;
 
     expect(filters).toContainEqual({ terms: { "service.name": ["billing"] } });
     expect(filters).toContainEqual({ range: { "@timestamp": { gte: "now-6h" } } });
   });
 
+  it("asks for the row ceiling, not the caller's size", async () => {
+    // The residual that replaces sum_other_doc_count is the sum over every
+    // distinct value, so capping the query at `size` would make it wrong rather
+    // than missing.
+    const { client, mock } = createMockedClient();
+    const captured = capture(mock, ROUTE, table([]));
+
+    await topValues(client, PATTERN, "log.level", { size: 5 });
+
+    expect(firstRequest(captured).body.query).toContain("LIMIT 10000");
+  });
+
+  it("clamps how many values it reports to the ceiling", async () => {
+    const { client, mock } = createMockedClient();
+    const many: [string, number][] = Array.from(
+      { length: 150 },
+      (_, i) => [`value-${i}`, 150 - i]
+    );
+    capture(mock, ROUTE, table(many));
+
+    const text = textOf(await topValues(client, PATTERN, "log.level", { size: 10_000 }));
+
+    expect(text).toContain("100 distinct values of log.level");
+    expect(text).not.toContain("value-100 ");
+  });
+
+  it("labels documents where the field is absent", async () => {
+    // ES|QL keeps a null grouping key natively, where `terms` dropped it and
+    // needed a `missing` parameter. The rendered label is unchanged.
+    const { client, mock } = createMockedClient();
+    capture(mock, ROUTE, table([["INFO", 3], [null, 2]]));
+
+    expect(textOf(await topValues(client, PATTERN, "service.name", {}))).toContain(
+      "(missing)"
+    );
+  });
+
   it("reports each value with its count and share", async () => {
     const { client, mock } = createMockedClient();
-    capture(mock, ROUTE, values([["INFO", 750], ["ERROR", 250]]));
+    capture(mock, ROUTE, table([["INFO", 750], ["ERROR", 250]]));
 
     const text = textOf(await topValues(client, PATTERN, "log.level", {}));
 
@@ -81,17 +107,23 @@ describe("topValues", () => {
   });
 
   it("says how many events hold a value it did not list", async () => {
+    // Eleven distinct values, a default size of ten: the eleventh is the
+    // residual that sum_other_doc_count used to report.
     const { client, mock } = createMockedClient();
-    capture(mock, ROUTE, values([["INFO", 10]], 992));
+    const entries: [string, number][] = [
+      ...Array.from({ length: 10 }, (_, i) => [`kept-${i}`, 100] as [string, number]),
+      ["dropped", 992],
+    ];
+    capture(mock, ROUTE, table(entries));
 
     expect(textOf(await topValues(client, PATTERN, "service.name", {}))).toContain(
-      "992 events hold a value outside the top 10"
+      "events hold a value outside the top 10"
     );
   });
 
   it("refuses a window it cannot parse, before sending anything", async () => {
     const { client, mock } = createMockedClient();
-    const captured = capture(mock, ROUTE, values([]));
+    const captured = capture(mock, ROUTE, table([]));
 
     const result = await topValues(client, PATTERN, "log.level", { since: "soon" });
 
@@ -110,35 +142,64 @@ describe("topValues", () => {
   });
 });
 
-describe("topValues on an analysed field", () => {
+describe("topValues on a field that is not a category", () => {
   /**
-   * The one cluster error worth translating. Elasticsearch says what it will not
-   * do — fielddata is disabled — but not what to do instead, and the answer is
-   * almost always the same field with `.keyword`, or an ECS keyword field. This
-   * is the same choice made for the WWW-Authenticate diagnostic: no allow-list
-   * that would refuse a legitimate custom field, a message that names the fix.
+   * The DSL refused this outright: `terms` on an analysed field answers with a
+   * fielddata error, and the old tool translated it into advice. ES|QL simply
+   * aggregates — measured on text, match_only_text and a keyword with
+   * doc_values off — so refusing what the engine can do would be preserving a
+   * message born of a limit that no longer exists. A warning replaces it, and
+   * it tests cardinality rather than the mapping: that needs no extra round
+   * trip, and it catches a near-unique keyword such as trace.id just as well as
+   * it catches `message`.
    */
-  it("names the keyword alternatives instead of forwarding the raw error", async () => {
+  it("warns when nearly every event has its own value", async () => {
     const { client, mock } = createMockedClient();
-    // The shape Elasticsearch really answers with: the sentence naming
-    // fielddata is in the root cause, not in the outer reason.
-    failRouteWith(mock, ROUTE, 400, {
-      type: "search_phase_execution_exception",
-      reason: "all shards failed",
-      rootCause: {
-        type: "illegal_argument_exception",
-        reason:
-          "Fielddata is disabled on text fields by default. Set fielddata=true on [message] " +
-          "in order to load fielddata in memory by uninverting the inverted index.",
-      },
-    });
+    const nearlyUnique: [string, number][] = Array.from(
+      { length: 90 },
+      (_, i) => [`message number ${i}`, 1]
+    );
+    capture(mock, ROUTE, table(nearlyUnique));
 
-    const result = await topValues(client, PATTERN, "message", {});
+    const text = textOf(await topValues(client, PATTERN, "message", {}));
 
-    expect(result.isError).toBe(true);
-    const text = textOf(result);
-    expect(text).toContain("message.keyword");
-    expect(text).toContain("log.level");
+    expect(text).toContain("Nearly every event has its own value");
     expect(text).toContain("field_caps");
+  });
+
+  it("stays quiet on a field that really is a category", async () => {
+    const { client, mock } = createMockedClient();
+    capture(mock, ROUTE, table([["INFO", 750], ["ERROR", 250]]));
+
+    expect(textOf(await topValues(client, PATTERN, "log.level", {}))).not.toContain(
+      "Nearly every event"
+    );
+  });
+
+  it("reports floors rather than counts when the row ceiling is reached", async () => {
+    const { client, mock } = createMockedClient();
+    const ceiling: [string, number][] = Array.from(
+      { length: 10_000 },
+      (_, i) => [`id-${i}`, 1]
+    );
+    capture(mock, ROUTE, table(ceiling));
+
+    const text = textOf(await topValues(client, PATTERN, "trace.id", {}));
+
+    expect(text).toContain("at least");
+    expect(text).toContain("10000 distinct values");
+  });
+
+  it("refuses a field name it cannot safely interpolate, before sending anything", async () => {
+    // ES|QL parameters substitute values, never identifiers, so the field name
+    // has to reach the query as syntax. This is the only place in this server
+    // where a model-supplied string does that.
+    const { client, mock } = createMockedClient();
+    const captured = capture(mock, ROUTE, table([]));
+
+    const result = await topValues(client, PATTERN, "log.level | DROP x", {});
+
+    expect(isFailure(result)).toBe(true);
+    expect(captured.requests).toHaveLength(0);
   });
 });
