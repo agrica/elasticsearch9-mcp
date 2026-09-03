@@ -5,8 +5,9 @@ import { textFragment, type TextFragment, type ToolResult } from "./toolResult.j
  *
  * The reason this exists: a `list_shards` call on a cluster of 365 daily indices
  * returned 385 469 bytes — around 96 000 tokens — in a single result, while the
- * whole `tools/list` payload this project carefully budgets is 15 871. The tool
- * list was rationed and the tool output was not.
+ * whole `tools/list` payload this project carefully budgets is 13 949 for the
+ * default set and 36 797 with every set enabled. The tool list was rationed and
+ * the tool output was not.
  *
  * 32 KiB is roughly 8 000 tokens: large enough to answer a real question about a
  * cluster, small enough that one unlucky call cannot end a session. Deployments
@@ -17,7 +18,7 @@ export const DEFAULT_MAX_RESULT_BYTES = 32_768;
 /**
  * The budget in force for this process, set once from the configuration.
  *
- * Module state rather than a parameter on all twenty-six tool functions, and the
+ * Module state rather than a parameter on all thirty-five tool functions, and the
  * distinction from cancellation is the reason: a cancellation signal belongs to
  * one call and has to travel with it, whereas the budget is a property of the
  * deployment and identical for every call this process serves. Threading it
@@ -72,6 +73,11 @@ export type BudgetedParts = {
    * Kept whatever the budget: the counts, the unhealthy shards, the answer. If
    * the summary alone overruns, it is truncated with a marker rather than
    * dropped — a caller that loses the summary has lost the answer.
+   *
+   * The one exception, and it is deliberate: a fragment reached with under 200
+   * bytes left is dropped rather than stubbed, because a fragment of a sentence
+   * reads as a complete one. The result then says the summary was truncated, so
+   * the omission is still announced.
    */
   summary: TextFragment[];
 
@@ -131,6 +137,87 @@ export function chunkedJson(records: unknown[], perChunk = 50): TextFragment[] {
 }
 
 /**
+ * The most one fragment of a chunked blob will carry.
+ *
+ * A line count alone is not a bound on bytes, and the difference is the whole
+ * point of chunking: 50 lines of a pretty-printed mapping is a few hundred
+ * bytes, while 50 lines of a compactly printed `_source` can be the entire
+ * document. A fragment larger than the budget is dropped whole, which is the
+ * all-or-nothing failure this helper exists to avoid — so bytes cap the
+ * fragment too, and an over-long single line is split at this width.
+ *
+ * 4 000 bytes puts eight fragments in the default 32 KiB budget: fine enough
+ * for the trim to land somewhere useful, coarse enough that a large blob does
+ * not arrive as hundreds of fragments.
+ */
+const MAX_FRAGMENT_BYTES = 4_000;
+
+/**
+ * Split one blob of text into fragments, for the `chunkedJson` reason.
+ *
+ * `chunkedJson` covers a collection: it knows where one record ends and the
+ * next begins. This covers what is one thing rather than many — a document's
+ * `_source`, an index's raw mapping, a node's allocation decisions — where the
+ * only boundaries are lines.
+ *
+ * The rule both encode is the same, and it is the one the first output-budget
+ * pass got wrong: **detail is chunked, never one fragment.** A single fragment
+ * is all-or-nothing against the budget, so a caller who asked for a document
+ * and received a header plus an omission notice received nothing. Chunked, the
+ * budget fills with as much of the blob as fits and reports the remainder.
+ *
+ * A fragment closes on whichever bound is reached first, `perChunk` lines or
+ * `MAX_FRAGMENT_BYTES`, and always carries at least one line so an unsplittable
+ * input still makes progress. Fragments carry their own line range, so a caller
+ * can tell how much of the blob arrived without counting.
+ */
+export function chunkedLines(text: string, perChunk = 50): TextFragment[] {
+  if (text.trim().length === 0) return [];
+
+  // Over-long lines are broken first, so that no single line can exceed a
+  // fragment on its own. A 2 MB `_source` on one line is the case.
+  const lines: string[] = [];
+  for (const line of text.split("\n")) {
+    if (bytes(line) <= MAX_FRAGMENT_BYTES) {
+      lines.push(line);
+      continue;
+    }
+    for (let at = 0; at < line.length; at += MAX_FRAGMENT_BYTES) {
+      lines.push(line.slice(at, at + MAX_FRAGMENT_BYTES));
+    }
+  }
+
+  const fragments: TextFragment[] = [];
+  let start = 0;
+
+  while (start < lines.length) {
+    let used = 0;
+    let count = 0;
+
+    while (start + count < lines.length && count < perChunk) {
+      const size = bytes(lines[start + count] as string) + 1;
+      // `count > 0` is what keeps at least one line per fragment: the line was
+      // already split to fit above, so a first line that still overruns is one
+      // this loop must emit rather than spin on.
+      if (count > 0 && used + size > MAX_FRAGMENT_BYTES) break;
+      used += size;
+      count += 1;
+    }
+
+    const slice = lines.slice(start, start + count);
+    fragments.push(
+      textFragment(
+        `[lines ${start + 1}–${start + count} of ${lines.length}]\n` +
+          slice.join("\n")
+      )
+    );
+    start += count;
+  }
+
+  return fragments;
+}
+
+/**
  * Cut `text` to fit `limit` bytes, on a line boundary where one is close enough
  * to the cut, and say how much went.
  */
@@ -176,7 +263,11 @@ export function budgeted(parts: BudgetedParts): ToolResult {
       used += size;
       continue;
     }
-    // The summary is never dropped, only cut — and only what does not fit.
+    // A summary fragment is cut rather than dropped — but only while there is
+    // room worth cutting into. Under 200 bytes the fragment does go, because a
+    // 40-byte stub of a sentence reads as data and is worse than its absence;
+    // `truncatedSummary` below is what keeps that honest, so the result still
+    // says the summary did not fit.
     const room = maxBytes - used;
     if (room > 200) {
       const cut = truncateTo(fragment.text, room);

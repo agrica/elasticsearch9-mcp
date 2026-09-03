@@ -31,10 +31,19 @@ import { InMemoryTransport } from "@modelcontextprotocol/sdk/inMemory.js";
 
 import { createElasticsearchMcpServer } from "../dist/src/server.js";
 import { listIndices } from "../dist/src/tools/listIndices.js";
-import { listNodes, listShards } from "../dist/src/tools/diagnostics.js";
+import {
+  explainAllocation,
+  listNodes,
+  listShards,
+} from "../dist/src/tools/diagnostics.js";
 import { search } from "../dist/src/tools/search.js";
 import { getClusterHealth } from "../dist/src/tools/getClusterHealth.js";
 import { getMappings } from "../dist/src/tools/getMappings.js";
+import { getDocument } from "../dist/src/tools/getDocument.js";
+import { getAliases } from "../dist/src/tools/aliases.js";
+import { getTask, listTasks } from "../dist/src/tools/tasks.js";
+import { getIndexTemplate } from "../dist/src/tools/createIndexTemplate.js";
+import { createMapping } from "../dist/src/tools/createMapping.js";
 
 const INFO = {
   name: "es-node-1",
@@ -52,7 +61,11 @@ function mockedClient(routes) {
   const mock = new ElasticsearchMock();
   mock.add({ method: "GET", path: "/" }, () => INFO);
   for (const [path, body] of routes) {
-    mock.add({ method: ["GET", "POST"], path }, () => body);
+    // Every method, not just GET and POST: `create_mapping` probes with HEAD
+    // and writes with PUT, and a route registered for two methods answered its
+    // HEAD with a 404 — which sent the tool down the create-the-index branch
+    // and measured the wrong thing.
+    mock.add({ method: ["GET", "POST", "PUT", "HEAD", "DELETE"], path }, () => body);
   }
   return new Client({
     node: "http://localhost:9200",
@@ -93,10 +106,34 @@ function measure(label, result) {
 
 // ---------------------------------------------------------------- fixtures
 
+/**
+ * The daily index names of a real year, one per day.
+ *
+ * Date arithmetic rather than `logs-2025.${i%12+1}.${i%28+1}`, which is what
+ * this was: that expression has period lcm(12, 28) = 84, so 365 rows carried 84
+ * distinct names. `_cat/indices` returns an array so the count survived there,
+ * but `_cluster/health` returns `indices` keyed by name, and
+ * `Object.fromEntries` below collapsed the fixture to 84 entries — measuring
+ * `elasticsearch_health` at 12 242 bytes where 365 real indices produce 52 417.
+ * The twin of this helper lives in test/support/scaleFixtures.ts; the assertion
+ * that keeps them honest is in test/outputScale.test.ts.
+ */
+const dailyIndexNames = (count) => {
+  const start = Date.UTC(2025, 0, 1);
+  return Array.from(
+    { length: count },
+    (_, i) =>
+      `logs-${new Date(start + i * 86_400_000)
+        .toISOString()
+        .slice(0, 10)
+        .replace(/-/g, ".")}`
+  );
+};
+
+const indexNames = dailyIndexNames(365);
+
 const indices = Array.from({ length: 365 }, (_, i) => ({
-  index: `logs-2025.${String((i % 12) + 1).padStart(2, "0")}.${String(
-    (i % 28) + 1
-  ).padStart(2, "0")}`,
+  index: indexNames[i],
   health: "green",
   status: "open",
   pri: "3",
@@ -239,6 +276,191 @@ measure(
       ]),
       true
     )
+  )
+);
+
+// ------------------------------------------- the second output-budget pass
+//
+// The eight tools the first pass never measured, six of them in the always-on
+// default set. Every figure below was an overrun before they were budgeted:
+//
+//   get_document           2 000 125 B    (61x the 32 768-byte budget)
+//   explain_allocation       160 422 B    (4.9x)
+//   get_aliases              218 980 B    (6.7x)
+//   list_tasks               211 971 B    (6.5x)
+//   create_mapping            77 976 B    (2.4x)
+//   get_index_template        57 183 B    (1.7x)
+//   elasticsearch_health      52 417 B    (1.6x, and measured above)
+//   get_task              unbounded, the task status printed verbatim
+//
+// `elasticsearch_health` is the one that shows why these rows belong in this
+// script rather than in a note: it was already measured here, at 12 242 bytes,
+// because the fixture's 365 rows carried only 84 distinct index names and that
+// response is keyed by name. A measurement is only worth what its fixture is.
+
+measure(
+  "get_document, one 2 MB document",
+  await getDocument(
+    mockedClient([
+      [
+        "/docs/_doc/1",
+        {
+          _index: "docs",
+          _id: "1",
+          _version: 3,
+          found: true,
+          _source: { title: "Quarterly ingest report", blob: "x".repeat(2_000_000) },
+        },
+      ],
+    ]),
+    "docs",
+    "1"
+  )
+);
+
+measure(
+  "get_aliases, 5000 aliased indices",
+  await getAliases(
+    mockedClient([
+      [
+        "/_alias",
+        Object.fromEntries(
+          dailyIndexNames(5_000).map((name) => [
+            name,
+            { aliases: { "logs-read": {}, "logs-write": {} } },
+          ])
+        ),
+      ],
+    ])
+  )
+);
+
+measure(
+  "list_tasks, 3000 running tasks",
+  await listTasks(
+    mockedClient([
+      [
+        "/_tasks",
+        {
+          nodes: {
+            "es-node-1": {
+              name: "es-node-1",
+              tasks: Object.fromEntries(
+                Array.from({ length: 3_000 }, (_, i) => [
+                  `es-node-1:${i}`,
+                  {
+                    action: "indices:data/read/search",
+                    running_time_in_nanos: 12_000_000_000,
+                    cancellable: true,
+                  },
+                ])
+              ),
+            },
+          },
+        },
+      ],
+    ])
+  )
+);
+
+measure(
+  "get_task, a reindex with 2000 failures",
+  await getTask(
+    mockedClient([
+      [
+        "/_tasks/es-node-1:428",
+        {
+          completed: true,
+          task: {
+            action: "indices:data/write/reindex",
+            running_time_in_nanos: 60_000_000_000,
+            cancellable: true,
+            status: {
+              total: 4_000_000,
+              created: 3_998_000,
+              failures: Array.from({ length: 2_000 }, (_, i) => ({
+                index: "logs-copy",
+                id: String(i),
+                cause: {
+                  type: "mapper_parsing_exception",
+                  reason: "failed to parse field [level] of type [long]",
+                },
+              })),
+            },
+          },
+        },
+      ],
+    ]),
+    "es-node-1:428"
+  )
+);
+
+measure(
+  "get_index_template, 500 templates",
+  await getIndexTemplate(
+    mockedClient([
+      [
+        "/_index_template",
+        {
+          index_templates: Array.from({ length: 500 }, (_, i) => ({
+            name: `logs-tpl-${i}`,
+            index_template: {
+              index_patterns: [`logs-${i}-*`, `metrics-${i}-*`],
+              version: 1,
+              priority: 100,
+            },
+          })),
+        },
+      ],
+    ])
+  )
+);
+
+measure(
+  "create_mapping, echoing 1000 fields",
+  await createMapping(
+    mockedClient([
+      ["/logs/_mapping", { logs: { mappings: { properties: mapping1000 } } }],
+      ["/logs", ""],
+    ]),
+    "logs",
+    { properties: { level: { type: "keyword" } } }
+  )
+);
+
+measure(
+  "explain_allocation, 100 nodes",
+  await explainAllocation(
+    mockedClient([
+      [
+        "/_cluster/allocation/explain",
+        {
+          index: "logs-2025.09.03",
+          shard: 0,
+          primary: true,
+          current_state: "unassigned",
+          unassigned_info: { reason: "NODE_LEFT" },
+          allocate_explanation:
+            "cannot allocate because allocation is not permitted to any of the nodes",
+          node_allocation_decisions: Array.from({ length: 100 }, (_, n) => ({
+            node_id: `node-${n}`,
+            node_name: `es-data-${n}`,
+            node_decision: "no",
+            deciders: Array.from({ length: 8 }, (_, d) => ({
+              decider: `decider_${d}`,
+              decision: "NO",
+              explanation:
+                "the node is above the high watermark cluster setting " +
+                "[cluster.routing.allocation.disk.watermark.high=90%], using more " +
+                "disk space than the maximum allowed [90.0%], actual free: [7.2%]",
+            })),
+          })),
+        },
+      ],
+    ]),
+    "logs-2025.09.03",
+    0,
+    true
   )
 );
 

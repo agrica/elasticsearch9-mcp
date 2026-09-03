@@ -136,21 +136,19 @@ export function registerDataTools(server: McpServer, source: ClientSource): void
       inputSchema: {
         index: indexName("Index to search"),
 
+        // No `.refine()` here, and that is deliberate rather than an omission.
+        // This carried one that round-tripped the value through
+        // `JSON.parse(JSON.stringify(...))` and reported
+        // "queryBody must be a valid Elasticsearch query DSL object" when it
+        // threw. It cannot throw: the value arrived by being parsed out of a
+        // JSON-RPC request, so it holds no cycle and no BigInt, and the message
+        // was unreachable. Validating the DSL for real would mean shipping a
+        // model of the query DSL and keeping it in step with the cluster's —
+        // and the cluster already answers a malformed query with a precise
+        // error that reaches the caller as an `Error:` fragment, which is
+        // better documentation than this server could write.
         queryBody: z
           .record(z.string(), z.any())
-          .refine(
-            (val) => {
-              try {
-                JSON.parse(JSON.stringify(val));
-                return true;
-              } catch (e) {
-                return false;
-              }
-            },
-            {
-              message: "queryBody must be a valid Elasticsearch query DSL object",
-            }
-          )
           .describe(
             "Query DSL body: query, size, from, sort, aggs, _source."
           ),

@@ -1,10 +1,20 @@
 import { Client } from "@elastic/elasticsearch";
 import { textFragment, toolError, type ToolResult } from "../toolResult.js";
+import { budgeted, chunkedLines } from "../outputBudget.js";
 
 /**
  * Follow up an asynchronous operation. `reindex` returns a task id and finishes
  * later, so without this a caller has no way to learn whether the copy
  * completed, how far it got, or why it failed.
+ *
+ * Budgeted, and this one matters more than its size suggests: `reindex` and
+ * `delete_by_query` both end by telling the caller to come here, so it is on
+ * the path of every asynchronous operation this server starts. The status is
+ * printed verbatim and nothing bounds it — a reindex into a conflicting mapping
+ * fails per document and the failures land in `status.failures`.
+ *
+ * Whether the task finished, and what it is, are the summary. The status blob
+ * and the failure are chunked detail.
  */
 export async function getTask(
   esClient: Client,
@@ -14,7 +24,7 @@ export async function getTask(
     const response = await esClient.tasks.get({ task_id: taskId });
 
     const { completed, task, error } = response;
-    const content: ToolResult["content"] = [
+    const summary: ToolResult["content"] = [
       textFragment(
         `Task ${taskId}: ${completed ? "completed" : "still running"}`
       ),
@@ -24,28 +34,36 @@ export async function getTask(
       const seconds = Math.round(
         Number(task.running_time_in_nanos ?? 0) / 1_000_000_000
       );
-      content.push(
+      summary.push(
         textFragment(
           `Action: ${task.action}\nRunning for: ${seconds}s\nCancellable: ${task.cancellable}`
         )
       );
-
-      // For a reindex this carries created/updated/total — the progress a
-      // caller actually wants.
-      if (task.status) {
-        content.push(
-          textFragment(`Status: ${JSON.stringify(task.status, null, 2)}`)
-        );
-      }
     }
 
-    if (error) {
-      content.push(
-        textFragment(`The task failed: ${JSON.stringify(error, null, 2)}`)
+    const detail: ToolResult["content"] = [];
+
+    // For a reindex this carries created/updated/total — the progress a caller
+    // actually wants — and also `failures`, which is what makes it unbounded.
+    if (task?.status) {
+      detail.push(
+        ...chunkedLines(`Status: ${JSON.stringify(task.status, null, 2)}`)
       );
     }
 
-    return { content };
+    if (error) {
+      detail.push(
+        ...chunkedLines(`The task failed: ${JSON.stringify(error, null, 2)}`)
+      );
+    }
+
+    return budgeted({
+      summary,
+      detail,
+      hint:
+        "A long `status.failures` list is usually one repeated cause; fix that " +
+        "and re-run rather than reading every entry.",
+    });
   } catch (error) {
     return toolError("Get task failed", error);
   }
@@ -54,6 +72,12 @@ export async function getTask(
 /**
  * Every task the cluster is running. Diagnostic rather than follow-up: this is
  * how a long-running search or a stuck reindex nobody kept the id of gets found.
+ *
+ * Budgeted, because a cluster serving real traffic has a task per in-flight
+ * request: measured on 3 000 tasks, 211 971 bytes. The count survives the trim,
+ * so a caller can tell "3000 tasks running, here are the first N" from "here
+ * are all the tasks" — which is the difference between a partial answer and a
+ * wrong one when the question is whether something is stuck.
  */
 export async function listTasks(
   esClient: Client,
@@ -94,12 +118,11 @@ export async function listTasks(
       };
     }
 
-    return {
-      content: [
-        textFragment(`${rows.length} tasks running`),
-        textFragment(rows.join("\n")),
-      ],
-    };
+    return budgeted({
+      summary: [textFragment(`${rows.length} tasks running`)],
+      detail: chunkedLines(rows.join("\n")),
+      hint: "Pass `actions` with a pattern (`*reindex*`) to list fewer tasks.",
+    });
   } catch (error) {
     return toolError("List tasks failed", error);
   }

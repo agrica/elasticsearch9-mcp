@@ -12,18 +12,31 @@ import {
  * here", not "delete whatever a pattern happens to match". A wildcard reaching
  * `indices.delete` is how one mistyped argument removes every log index, and
  * Elasticsearch will not ask for confirmation.
+ *
+ * `noun` exists because this guard is not only about indices. Every destructive
+ * tool in this server must call it, and one of them — `delete_index_template`,
+ * which lives in `createIndexTemplate.ts` beside the tools it belongs with —
+ * addresses templates. The API there takes `Names`: a comma-separated list with
+ * wildcards supported, so `*` deletes every composable template on the cluster.
+ * Keeping the wording accurate is what makes the refusal actionable, and
+ * keeping the check in one place is what stops the next destructive tool from
+ * shipping without it.
  */
-function rejectBulkTarget(index: string): string | null {
-  const target = index.trim();
+export function rejectBulkTarget(
+  name: string,
+  noun = "index",
+  plural = "indices"
+): string | null {
+  const target = name.trim();
 
   if (target.includes("*") || target.includes("?")) {
-    return `Refusing to act on the pattern "${target}": name one concrete index. A wildcard here could match far more than intended.`;
+    return `Refusing to act on the pattern "${target}": name one concrete ${noun}. A wildcard here could match far more than intended.`;
   }
   if (target.includes(",")) {
-    return `Refusing to act on a list of indices ("${target}"): call this once per index, so each one is a deliberate decision.`;
+    return `Refusing to act on a list of ${plural} ("${target}"): call this once per ${noun}, so each one is a deliberate decision.`;
   }
   if (target === "_all" || target === "*") {
-    return `Refusing to act on "${target}": that is every index on the cluster.`;
+    return `Refusing to act on "${target}": that is every ${noun} on the cluster.`;
   }
   return null;
 }

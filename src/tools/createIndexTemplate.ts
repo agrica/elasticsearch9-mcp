@@ -1,5 +1,12 @@
 import { Client, estypes } from "@elastic/elasticsearch";
-import { textFragment, toolError, type ToolResult } from "../toolResult.js";
+import {
+  textFragment,
+  toolError,
+  toolRefusal,
+  type ToolResult,
+} from "../toolResult.js";
+import { budgeted, chunkedLines } from "../outputBudget.js";
+import { rejectBulkTarget } from "./destructive.js";
 
 export async function createIndexTemplate(
   esClient: Client,
@@ -71,41 +78,78 @@ export async function getIndexTemplate(
     })) as Partial<estypes.IndicesGetIndexTemplateResponse>;
 
     const templates = response.index_templates ?? [];
-    const content: ToolResult["content"] = templates.map((template) => {
-      const patterns = template.index_template.index_patterns || [];
-      const version = template.index_template.version || "Not specified";
-      const priority = template.index_template.priority || "Not specified";
 
-      const patternsText = Array.isArray(patterns)
-        ? patterns.join(", ")
-        : patterns;
-
-      return textFragment(
-        `Template: ${template.name}\nIndex patterns: ${patternsText}\nVersion: ${version}\nPriority: ${priority}\n`
-      );
-    });
-
-    if (content.length === 0) {
-      content.push(
-        textFragment(
-          name
-            ? `No template found with name "${name}"`
-            : "No index templates found"
-        )
-      );
+    if (templates.length === 0) {
+      return {
+        content: [
+          textFragment(
+            name
+              ? `No template found with name "${name}"`
+              : "No index templates found"
+          )
+        ],
+      };
     }
 
-    return { content };
+    const described = templates
+      .map((template) => {
+        const patterns = template.index_template.index_patterns || [];
+        const version = template.index_template.version || "Not specified";
+        const priority = template.index_template.priority || "Not specified";
+
+        const patternsText = Array.isArray(patterns)
+          ? patterns.join(", ")
+          : patterns;
+
+        return (
+          `Template: ${template.name}\nIndex patterns: ${patternsText}\n` +
+          `Version: ${version}\nPriority: ${priority}`
+        );
+      })
+      .join("\n\n");
+
+    // Budgeted, and chunked rather than one fragment per template. Measured on
+    // 500 templates: 57 183 bytes across 500 fragments, where one fragment per
+    // template also made the trim granularity one template — fine — but left
+    // the count nowhere a caller could read it once the trim happened. The
+    // count is now the summary, so a shortened list still says how many
+    // templates the cluster holds.
+    return budgeted({
+      summary: [
+        textFragment(
+          `${templates.length} index template${templates.length === 1 ? "" : "s"}`
+        ),
+      ],
+      detail: chunkedLines(described),
+      hint: "Pass `name` to fetch one template instead of every one.",
+    });
   } catch (error) {
     return toolError("Get index template failed", error);
   }
 }
 
+/**
+ * Delete one composable index template.
+ *
+ * Registered in the destructive set, and guarded like the rest of it. The API
+ * takes `Names` — the client's own generated documentation says "Comma-separated
+ * list of index template names used to limit the request. Wildcard (*)
+ * expressions are supported" — so an unguarded `*` here deletes every
+ * composable template on the cluster, and Elasticsearch acknowledges it without
+ * a word. The guard is the same one the three tools in `destructive.ts` call,
+ * for the same reason: `ES_ALLOW_DESTRUCTIVE` says deleting is permitted here,
+ * not that a pattern may decide the blast radius.
+ */
 export async function deleteIndexTemplate(
   esClient: Client,
   name: string
 ): Promise<ToolResult> {
   try {
+    const refusal = rejectBulkTarget(name, "template", "templates");
+    if (refusal) {
+      return toolRefusal(refusal);
+    }
+
     const response = await esClient.indices.deleteIndexTemplate({ name });
 
     return {
