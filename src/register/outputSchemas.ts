@@ -38,10 +38,13 @@ export const LIST_INDICES_OUTPUT = {
   ),
   // Data streams are the names a caller can query; `_cat/indices` reports only
   // their backing indices, whose names carry a date and a generation number and
-  // are no use to anyone. Included in full rather than through `fitRecords`,
-  // because a cluster has data streams in the tens — one per log source — where
-  // it has backing indices in the hundreds. `total`, `returned` and `omitted`
-  // above continue to describe `indices` alone.
+  // are no use to anyone. Fit through the same `fitRecords` budget as `indices`
+  // — with priority, since the name is the useful part — rather than included
+  // unconditionally: nothing bounds how many data streams a cluster can have,
+  // so trusting them to "stay in the tens" is exactly the assumption this
+  // project's output budget exists not to make. `total`, `returned` and
+  // `omitted` above continue to describe `indices` alone; `dataStreamsOmitted`
+  // is that same number for `dataStreams`.
   dataStreams: z.array(
     z.object({
       name: z.string(),
@@ -50,6 +53,7 @@ export const LIST_INDICES_OUTPUT = {
       backingIndices: z.number(),
     })
   ),
+  dataStreamsOmitted: z.number(),
 };
 
 export const LIST_SHARDS_OUTPUT = {

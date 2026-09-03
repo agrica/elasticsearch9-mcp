@@ -108,45 +108,106 @@ export async function listIndices(
       (index) => index.health !== "green" && index.health !== undefined
     );
 
+    // `listed.length`, not `plain.length`: when `verbose` is on, backing
+    // indices are printed below, so the count that opens the sentence has to
+    // agree with the rows and with `unhealthy` (already computed against
+    // `listed`) — otherwise the headline can name a backing index as "not
+    // green" while claiming zero indices exist.
     const counted =
       `Found ${streams.length} data stream${streams.length === 1 ? "" : "s"} and ` +
-      `${plain.length} ind${plain.length === 1 ? "ex" : "ices"}`;
+      `${listed.length} ind${listed.length === 1 ? "ex" : "ices"}`;
 
-    let headline =
+    const baseHeadline =
       counted +
       (unhealthy.length > 0
         ? `, ${unhealthy.length} not green: ${unhealthy
             .map((index) => `${index.index} (${index.health})`)
             .join(", ")}`
+        : "") +
+      (hidden > 0 && !verbose
+        ? `\n${hidden} backing ${hidden === 1 ? "index" : "indices"} hidden; ` +
+          `pass verbose to list them. Query the data stream by its own name.`
         : "");
 
-    if (hidden > 0 && !verbose) {
-      headline +=
-        `\n${hidden} backing ${hidden === 1 ? "index" : "indices"} hidden; ` +
-        `pass verbose to list them. Query the data stream by its own name.`;
+    const hint = "Narrow `pattern` (e.g. `logs-2026.08.*`) to see fewer indices.";
+
+    // Data streams go through the same budget as `indices`, and go first:
+    // they are the names a caller can actually query, so they have priority
+    // over index rows for whatever room the text left. Nothing bounds how
+    // many data streams a cluster can have, so they are not included on
+    // trust — the indices get whatever room remains after the streams are
+    // laid out.
+    const buildStructured = (room: number) => {
+      const { included: includedStreams, omitted: dataStreamsOmitted } =
+        fitRecords(streams, room);
+      const streamsBytes = Buffer.byteLength(
+        JSON.stringify(includedStreams),
+        "utf8"
+      );
+      const { included, omitted } = fitRecords(
+        listed,
+        Math.max(0, room - streamsBytes)
+      );
+      return {
+        pattern: target,
+        total: listed.length,
+        returned: included.length,
+        omitted,
+        indices: included,
+        dataStreams: includedStreams,
+        dataStreamsOmitted,
+      };
+    };
+
+    const assemble = (headline: string) =>
+      budgeted({
+        summary: [
+          textFragment(headline),
+          textFragment([...streamLines, ...indexLines].join("\n")),
+        ],
+        // The raw JSON is a superset of the lines above, so it is detail:
+        // worth having when a caller wants to parse it, first to go when
+        // space runs out.
+        detail: verbose ? chunkedJson(indicesInfo) : [],
+        hint,
+        structured: buildStructured,
+      });
+
+    const noticeFor = (n: number) =>
+      `\n${n} data stream${n === 1 ? "" : "s"} omitted from the structured ` +
+      `payload; narrow \`pattern\` to see the rest.`;
+
+    // Whether the structured payload had to drop a data stream is only known
+    // once `budgeted` fits it against the real room left after the text
+    // above — which is only known once that text exists. So: assemble, check,
+    // and if streams were cut, assemble again with the announcement folded
+    // into the headline. A trim is always announced, and that applies to a
+    // stream cut from the structured half exactly as it does to a truncated
+    // summary or a dropped detail section.
+    //
+    // The announcement itself is text, so adding it shrinks the room left for
+    // the structured payload, which can change how many streams fit — the
+    // number that belongs in the notice is a moving target until the two
+    // stop disagreeing. The state space here is a handful of digit-length and
+    // singular/plural boundaries, so this always settles in a few passes;
+    // bailing out after five is a safety valve, not an expected outcome.
+    let headline = baseHeadline;
+    let result = assemble(headline);
+
+    for (let attempt = 0; attempt < 5; attempt += 1) {
+      const omitted =
+        (result.structuredContent as { dataStreamsOmitted?: number } | undefined)
+          ?.dataStreamsOmitted ?? 0;
+      if (omitted === 0) return result;
+
+      const nextHeadline = baseHeadline + noticeFor(omitted);
+      if (nextHeadline === headline) return result;
+
+      headline = nextHeadline;
+      result = assemble(headline);
     }
 
-    return budgeted({
-      summary: [
-        textFragment(headline),
-        textFragment([...streamLines, ...indexLines].join("\n")),
-      ],
-      // The raw JSON is a superset of the lines above, so it is detail: worth
-      // having when a caller wants to parse it, first to go when space runs out.
-      detail: verbose ? chunkedJson(indicesInfo) : [],
-      hint: "Narrow `pattern` (e.g. `logs-2026.08.*`) to see fewer indices.",
-      structured: (room) => {
-        const { included, omitted } = fitRecords(listed, room);
-        return {
-          pattern: target,
-          total: listed.length,
-          returned: included.length,
-          omitted,
-          indices: included,
-          dataStreams: streams,
-        };
-      },
-    });
+    return result;
   } catch (error) {
     return toolError("Failed to list indices", error);
   }

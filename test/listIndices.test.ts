@@ -1,5 +1,6 @@
 import { describe, expect, it } from "vitest";
 import { listIndices } from "../src/tools/listIndices.js";
+import { DEFAULT_MAX_RESULT_BYTES, setResultBudget } from "../src/outputBudget.js";
 import {
   capture,
   createMockedClient,
@@ -128,6 +129,27 @@ describe("listIndices", () => {
       // accept it, and _cat/indices never shows it.
       expect(text).toContain("logs-app");
       expect(text).toContain("logs-legacy-2026.08");
+      // Without this, the assertion above passes even against the unfixed tool:
+      // "logs-app" is also a substring of ".ds-logs-app-2026.09.03-000001", so
+      // it proves nothing on its own. This is what makes the test able to fail
+      // for the reason it exists.
+      expect(text).not.toContain(".ds-logs-app");
+    });
+
+    it("agrees with itself under verbose: the headline counts what it prints", async () => {
+      // Regression test: the headline used to count `plain.length` even when
+      // `verbose` prints every backing index, so it could read "0 indices"
+      // while naming a backing index as "not green" and listing it below.
+      const { client, mock } = createMockedClient();
+      capture(mock, CAT_ROUTE, CAT_ROWS);
+      capture(mock, DS_ROUTE, DS_BODY);
+
+      const text = textOf(await listIndices(client, "logs-*", true));
+
+      // Two rows come back from `_cat/indices` — the backing index and the
+      // plain one — and verbose keeps both, so the headline must count two.
+      expect(text).toContain("Found 1 data stream and 2 indices");
+      expect(text).toContain("not green: .ds-logs-app-2026.09.03-000001 (yellow)");
     });
 
     it("hides backing indices by default and says how many it hid", async () => {
@@ -175,6 +197,50 @@ describe("listIndices", () => {
 
       expect(result.isError).toBeUndefined();
       expect(textOf(result)).toContain("logs-legacy-2026.08");
+    });
+
+    it("fits data streams against the budget too, and announces a cut", async () => {
+      // A single-stream fixture can never exercise this: fitting has nothing
+      // to do until there is more to fit than the room allows. Twenty streams
+      // and a deliberately tight budget is what forces `fitRecords` to drop
+      // some of them, the way it already does for `indices`.
+      const { client, mock } = createMockedClient();
+      capture(mock, CAT_ROUTE, []);
+      capture(mock, DS_ROUTE, {
+        data_streams: Array.from({ length: 20 }, (_, i) => ({
+          name: `logs-ds-${i}`,
+          status: "GREEN",
+          generation: 1,
+          template: "logs-ds-tpl",
+          indices: [{ index_name: `.ds-logs-ds-${i}-000001`, index_uuid: `u${i}` }],
+        })),
+      });
+
+      setResultBudget(1500);
+      try {
+        const result = await listIndices(client, "logs-*");
+        const structured = result.structuredContent as {
+          dataStreams: unknown[];
+          dataStreamsOmitted: number;
+        };
+
+        // Partial, not total: some streams fit and some do not, which is what
+        // proves this is a real fit rather than an all-or-nothing drop.
+        expect(structured.dataStreamsOmitted).toBeGreaterThan(0);
+        expect(structured.dataStreams.length).toBeGreaterThan(0);
+        expect(structured.dataStreams.length + structured.dataStreamsOmitted).toBe(20);
+
+        // A trim is always announced — the structured-only cut gets a line in
+        // the text a caller reads, not just a number in the payload.
+        expect(textOf(result)).toContain(
+          `${structured.dataStreamsOmitted} data stream`
+        );
+        expect(textOf(result)).toContain("omitted from the structured payload");
+      } finally {
+        // Module state: leaving it changed would make later tests depend on
+        // the order this file ran in.
+        setResultBudget(DEFAULT_MAX_RESULT_BYTES);
+      }
     });
   });
 });
