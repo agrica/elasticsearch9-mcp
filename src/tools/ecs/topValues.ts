@@ -86,9 +86,17 @@ export async function topValues(
     // The query asks for the ceiling rather than `size`, because the residual
     // that replaces `sum_other_doc_count` is the sum over every distinct value:
     // capping here would make it wrong rather than missing.
+    //
+    // The field is backticked, which is ES|QL's own quoting for an identifier.
+    // Unquoted, ES|QL parses a hyphen as subtraction: measured on 9.1.0,
+    // grouping by `my-field` answers "Found 2 problems / Unknown column [my] /
+    // Unknown column [field]" — two columns the caller never mentioned, which a
+    // model reads as "this field does not exist". Backticks return the
+    // identical result for a plain name such as `log.level`, and narrow the
+    // injection surface `SAFE_FIELD` guards rather than replacing it.
     const response = await esClient.esql.query({
       query:
-        `FROM ${indexPattern} | STATS n = COUNT(*) BY ${field} ` +
+        `FROM ${indexPattern} | STATS n = COUNT(*) BY \`${field}\` ` +
         `| SORT n DESC | LIMIT ${ESQL_MAX_ROWS}`,
       filter: built.query,
     });
@@ -118,8 +126,12 @@ export async function topValues(
     const truncated = distinct >= ESQL_MAX_ROWS;
     const atLeast = truncated ? "at least " : "";
 
+    // `distinct`, not `shown.length`: 150 distinct values with `size: 100` used
+    // to open "100 distinct values", under-reporting the very fact the caller
+    // asked for. How many are printed is what the residual sentence below says.
     let headline =
-      `${shown.length} distinct values of ${field} across ${atLeast}${total} events.\n` +
+      `${truncated ? "At least " : ""}${distinct} distinct values of ${field} ` +
+      `across ${atLeast}${total} events.\n` +
       `Filters: ${built.described}`;
 
     if (others > 0) {
@@ -130,8 +142,8 @@ export async function topValues(
 
     if (truncated) {
       headline +=
-        `\nThis field has at least ${ESQL_MAX_ROWS} distinct values, which is ES|QL's ` +
-        `row ceiling, so the totals above are floors rather than counts.`;
+        `\n${ESQL_MAX_ROWS} is ES|QL's row ceiling, so this field has more distinct ` +
+        `values than were counted and the totals above are floors.`;
     } else if (
       total >= NEARLY_UNIQUE_MIN_EVENTS &&
       distinct > size &&

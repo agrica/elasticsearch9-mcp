@@ -149,8 +149,8 @@ wrong data.
 > `java.lang.OutOfMemoryError`, not `OutOfMemoryError`.
 
 Enabling this set adds about **12.6 KB** to the `tools/list` response every
-session — measured with `pnpm run measure`, 13 793 bytes for 17 tools against
-26 669 for 22, so 12 876 bytes — which is why it is a flag: a cluster whose logs are not in ECS
+session — measured with `pnpm run measure`, 13 949 bytes for 17 tools against
+26 840 for 22, so 12 891 bytes — which is why it is a flag: a cluster whose logs are not in ECS
 would pay for five tool schemas that can only return nothing.
 
 ### `ES_ESQL_TOOLS=true` — ES|QL query (read-only)
@@ -192,7 +192,7 @@ the shape that rule exists to reward rather than the shape it was written to
 turn away — and the schema is paid for only in a session where `ES_ESQL_TOOLS`
 is on.
 
-Measured cost: `tools/list` grows from 13 793 bytes (17 tools) to 15 447 (18)
+Measured cost: `tools/list` grows from 13 949 bytes (17 tools) to 15 603 (18)
 — **1 654 bytes**, about 413 tokens, for one tool with a five-field output
 schema.
 
@@ -449,7 +449,7 @@ your own configuration.
 
 ### Surface changes
 
-Two changes to tools already published in earlier releases, recorded together
+Three changes to tools already published in earlier releases, recorded together
 because this is what a reader most needs told:
 
 * **`list_indices` no longer lists backing indices by default.** It now also
@@ -469,6 +469,15 @@ because this is what a reader most needs told:
   live cluster, a field with 2 distinct values across 40 events reports
   categories silently, while one with 40 distinct across 40 carries the
   warning and still answers.
+* **`top_values` now fails loudly on an `ES_ECS_INDEX_PATTERN` that matches
+  nothing**, where the other four ECS tools answer "nothing found". Measured on
+  9.1.0: an ES|QL `FROM` over a wildcard resolving to no index is an error
+  (`Unknown index`), while a `search` over the same pattern returns an empty
+  result. So with a mis-set or momentarily-empty pattern `top_values` returns
+  `Error:` and `search_logs`, `log_histogram`, `error_summary` and
+  `trace_request` still report zero events. The loud failure is the better
+  outcome — a misconfiguration should not read as an empty cluster — but one
+  tool of five behaving differently is worth knowing when you hit it.
 
 ### Labelling several instances
 

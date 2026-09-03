@@ -12,10 +12,13 @@ type DataStreamInfo = {
 /**
  * The data streams matching the pattern, and the backing indices they own.
  *
- * `{ ignore: [404] }` because a pattern matching no data stream answers 404,
- * and that is "there are none" rather than a failure — the same tolerance
- * `get_index_template` needs. The options object is merged, not replaced, by
- * the cancellation wrapper, so `ignore` and `signal` coexist.
+ * `{ ignore: [404] }` because a *concrete* name that is not a data stream
+ * answers 404, and that is "there is none" rather than a failure — the same
+ * tolerance `get_index_template` needs. Measured on 9.1.0: a wildcard matching
+ * nothing does not 404, it answers 200 with an empty `data_streams` list, and a
+ * concrete name that 404s here makes `_cat/indices` 404 too. The options object
+ * is merged, not replaced, by the cancellation wrapper, so `ignore` and
+ * `signal` coexist.
  *
  * Any *other* failure degrades instead of propagating. `_cat/indices` needs
  * `monitor` while this needs `view_index_metadata`, so an API key provisioned

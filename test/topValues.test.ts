@@ -40,8 +40,25 @@ describe("topValues", () => {
     const body = firstRequest(captured).body;
 
     expect(body.query).toContain("FROM logs-app-*");
-    expect(body.query).toContain("STATS n = COUNT(*) BY log.level");
+    // Backticked: ES|QL's own quoting for an identifier. Unquoted it parses a
+    // hyphen as subtraction, and the identical result comes back for a plain
+    // name — verified on 9.1.0.
+    expect(body.query).toContain("STATS n = COUNT(*) BY `log.level`");
     expect(body.query).toContain("SORT n DESC");
+  });
+
+  it("quotes a hyphenated field name instead of letting ES|QL subtract it", async () => {
+    // Measured on 9.1.0: `BY my-field` answers "Found 2 problems / Unknown
+    // column [my] / Unknown column [field]" — two columns the caller never
+    // mentioned, which a model reads as "this field does not exist". Backticked,
+    // the same query answers.
+    const { client, mock } = createMockedClient();
+    const captured = capture(mock, ROUTE, table([["a", 1]]));
+
+    const result = await topValues(client, PATTERN, "my-field", {});
+
+    expect(isFailure(result)).toBe(false);
+    expect(firstRequest(captured).body.query).toContain("BY `my-field`");
   });
 
   it("carries the shared filters as Query DSL rather than WHERE clauses", async () => {
@@ -80,8 +97,13 @@ describe("topValues", () => {
 
     const text = textOf(await topValues(client, PATTERN, "log.level", { size: 10_000 }));
 
-    expect(text).toContain("100 distinct values of log.level");
+    // The headline reports the true distinct count, not how many were printed:
+    // it used to say "100 distinct values" of a 150-value field, under-reporting
+    // the one number the caller asked for. How many were printed is what the
+    // residual sentence says.
+    expect(text).toContain("150 distinct values of log.level");
     expect(text).not.toContain("value-100 ");
+    expect(text).toContain("outside the top 100");
   });
 
   it("labels documents where the field is absent", async () => {
@@ -116,8 +138,11 @@ describe("topValues", () => {
     ];
     capture(mock, ROUTE, table(entries));
 
+    // The number, not just the phrase: 992 is fully determined by the fixture,
+    // and the assertion this replaced named it. A generic phrase would still
+    // pass if the residual were computed from the wrong slice.
     expect(textOf(await topValues(client, PATTERN, "service.name", {}))).toContain(
-      "events hold a value outside the top 10"
+      "992 events hold a value outside the top 10"
     );
   });
 
@@ -200,6 +225,7 @@ describe("topValues on a field that is not a category", () => {
 
     const text = textOf(await topValues(client, PATTERN, "service.name", {}));
 
+    expect(text).toContain("15 distinct values of service.name across 20 events");
     expect(text).not.toContain("Nearly every event");
   });
 

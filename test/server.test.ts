@@ -493,10 +493,11 @@ describe("MCP server registration", () => {
   });
 
   it("tells the caller what it cannot infer about ES|QL", async () => {
-    // These four claims are measured, and a caller gets each of them wrong
+    // These five claims are measured, and a caller gets each of them wrong
     // unprompted: that no ES|QL command writes, that FROM reaches a data stream
-    // by its logical name, that there is no highlighting, and that a missing
-    // LIMIT caps the answer at 1000 rows while reporting itself complete.
+    // by its logical name, that there is no highlighting, that a missing LIMIT
+    // caps the answer at 1000 rows while reporting itself complete, and that
+    // COMPLETION needs an inference endpoint a basic licence refuses.
     const { client } = await connectedClient({ esqlTools: true });
 
     const { tools } = await client.listTools();
@@ -506,6 +507,10 @@ describe("MCP server registration", () => {
     expect(esql?.description).toContain("data stream");
     expect(esql?.description).toContain("1000");
     expect(esql?.description).toContain("highlight");
+    // The fifth: COMPLETION needs an inference endpoint a basic licence
+    // refuses, so a caller reaching for it on a basic cluster gets a licence
+    // error the description could have saved it.
+    expect(esql?.description).toContain("COMPLETION");
 
     await client.close();
   });

@@ -69,10 +69,10 @@ const NOT_A_REQUEST = new Set(["child", "close"]);
 /**
  * Merge the signal into a call's options argument.
  *
- * Merging rather than replacing is load-bearing. Four tools pass
+ * Merging rather than replacing is load-bearing. Five tools pass
  * `{ ignore: [404] }` as their options — `get_document`, `list_aliases`,
- * `get_index_template` and one destructive path — and for them a 404 is an
- * answer rather than a failure. An options object *set* here instead of merged
+ * `get_index_template`, `list_indices` (on its data-stream call) and one
+ * destructive path — and for them a 404 is an answer rather than a failure. An options object *set* here instead of merged
  * would drop that, turning "document not found" into an `Error:` fragment: a
  * cancellation wrapper silently changing what a missing document means.
  *

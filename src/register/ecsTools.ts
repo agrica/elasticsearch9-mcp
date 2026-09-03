@@ -223,7 +223,7 @@ export function registerEcsTools(
         "The most frequent values of one field over the window, with counts and shares. Use it to learn what a cluster actually indexes — the real spellings of log.level, which services exist — before filtering on a guess.",
       inputSchema: {
         field: requiredText(
-          "Field to count values of, e.g. log.level, service.name, error.type. Any field works, including analysed text; a free-text or identifier field answers per event, flagged. field_caps lists keywords.",
+          "Field to count values of, e.g. log.level, service.name, error.type. Any field works, including analysed text; a free-text or identifier field answers per event, and the result says so. field_caps lists keywords.",
           "Field name is required"
         ),
         ...LOG_FILTERS,
