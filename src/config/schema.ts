@@ -135,6 +135,11 @@ export const ConfigSchema = z
         "Index pattern the ECS log tools query, e.g. logs-app-*. Required when ecsTools is on, and deliberately without a default."
       ),
 
+    esqlTools: z
+      .boolean()
+      .default(false)
+      .describe("Expose the ES|QL query tool (esql_query)"),
+
     requestTimeoutMs: z
       .number()
       .int()
@@ -377,6 +382,8 @@ export function loadConfigFromEnv(): ElasticsearchConfigInput {
     // ECS_TOOLS must not decide this server's surface.
     ecsTools: readFlag(process.env.ES_ECS_TOOLS),
     ecsIndexPattern: process.env.ES_ECS_INDEX_PATTERN ?? "",
+    // No un-prefixed fallback, for the ES_ADMIN_TOOLS reason.
+    esqlTools: readFlag(process.env.ES_ESQL_TOOLS),
     instanceLabel: process.env.ES_INSTANCE_LABEL ?? "",
     requestTimeoutMs: readNumber("ES_REQUEST_TIMEOUT", process.env.ES_REQUEST_TIMEOUT),
     maxRetries: readNumber("ES_MAX_RETRIES", process.env.ES_MAX_RETRIES),

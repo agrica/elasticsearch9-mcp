@@ -184,6 +184,7 @@ describe("loadConfigFromEnv", () => {
     "ES_OAUTH_AUTH_STYLE",
     "ES_ECS_TOOLS", "ECS_TOOLS",
     "ES_ECS_INDEX_PATTERN", "ECS_INDEX_PATTERN",
+    "ES_ESQL_TOOLS", "ESQL_TOOLS",
   ];
   let saved: Record<string, string | undefined>;
 
@@ -408,4 +409,25 @@ describe("loadConfigFromEnv", () => {
         ConfigSchema.parse({ urls: ["http://localhost:9200"], ecsTools: false })
       ).not.toThrow();
     });
+
+  it.each([
+    ["true", true],
+    ["TRUE", true],
+    [" 1 ", true],
+    ["yes", false],
+    ["false", false],
+    ["", false],
+  ])("reads ES_ESQL_TOOLS=%j as %s", (value, expected) => {
+    process.env.ES_ESQL_TOOLS = value;
+
+    expect(loadConfigFromEnv().esqlTools).toBe(expected);
+  });
+
+  it("ignores an un-prefixed ESQL_TOOLS", () => {
+    // The ES_ADMIN_TOOLS reason: an ambient variable must never decide which
+    // tools this server exposes.
+    process.env.ESQL_TOOLS = "true";
+
+    expect(loadConfigFromEnv().esqlTools).toBe(false);
+  });
 });

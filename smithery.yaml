@@ -91,6 +91,12 @@ startCommand:
         description: Index pattern the ECS log tools query, e.g. logs-app-*. No
           default on purpose - with esEcsTools on and this empty, the server
           refuses to start rather than sweeping whichever indices happen to match.
+      esEsqlTools:
+        type: boolean
+        default: false
+        description: Expose the ES|QL query tool (esql_query). Read-only - no ES|QL
+          command writes - and it is the only way to query a data stream by its
+          logical name. Assumes the calling model knows ES|QL.
   commandFunction:
     # A JS function that produces the CLI command based on the given config to start the MCP on stdio.
     |-
@@ -122,7 +128,8 @@ startCommand:
         ES_ADMIN_TOOLS: config.esAdminTools ? 'true' : 'false',
         ES_ALLOW_DESTRUCTIVE: config.esAllowDestructive ? 'true' : 'false',
         ES_ECS_TOOLS: config.esEcsTools ? 'true' : 'false',
-        ES_ECS_INDEX_PATTERN: config.esEcsIndexPattern || ''
+        ES_ECS_INDEX_PATTERN: config.esEcsIndexPattern || '',
+        ES_ESQL_TOOLS: config.esEsqlTools ? 'true' : 'false'
       };
       return {
         command: 'node',
@@ -143,3 +150,4 @@ startCommand:
     esAllowDestructive: false
     esEcsTools: true
     esEcsIndexPattern: logs-app-*
+    esEsqlTools: true

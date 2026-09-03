@@ -110,6 +110,10 @@ ENV ES_ECS_TOOLS="false"
 # Empty on purpose, and fatal if ES_ECS_TOOLS is on without it. A default here
 # would be a guess at which indices hold your logs.
 ENV ES_ECS_INDEX_PATTERN=""
+# The ES|QL tool. Read-only — no command in the language writes — so it is safe
+# to enable in production. It is gated because it costs schema bytes in every
+# session and assumes the calling model knows the query language.
+ENV ES_ESQL_TOOLS="false"
 
 # The `node` user ships with the image; nothing here needs root.
 USER node
