@@ -42,6 +42,20 @@ describe("structured output matches the declared schema", () => {
         "store.size": "512000",
       },
     ]);
+    // Registered so the declared `dataStreams` shape is actually validated
+    // against a populated payload, not an empty array left over from an
+    // unregistered route's tolerated 404.
+    capture(mock, { method: "GET", path: "/_data_stream/logs-*" }, {
+      data_streams: [
+        {
+          name: "logs-app",
+          status: "GREEN",
+          generation: 3,
+          template: "logs-app-tpl",
+          indices: [{ index_name: ".ds-logs-app-000003", index_uuid: "u3" }],
+        },
+      ],
+    });
 
     const result = await listIndices(client, "logs-*");
 
@@ -51,6 +65,7 @@ describe("structured output matches the declared schema", () => {
       total: 1,
       returned: 1,
       omitted: 0,
+      dataStreams: [{ name: "logs-app", backingIndices: 1 }],
     });
   });
 

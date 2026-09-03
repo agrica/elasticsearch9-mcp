@@ -36,6 +36,20 @@ export const LIST_INDICES_OUTPUT = {
       storeSizeBytes: catString,
     })
   ),
+  // Data streams are the names a caller can query; `_cat/indices` reports only
+  // their backing indices, whose names carry a date and a generation number and
+  // are no use to anyone. Included in full rather than through `fitRecords`,
+  // because a cluster has data streams in the tens — one per log source — where
+  // it has backing indices in the hundreds. `total`, `returned` and `omitted`
+  // above continue to describe `indices` alone.
+  dataStreams: z.array(
+    z.object({
+      name: z.string(),
+      status: z.string().optional(),
+      generation: z.number().optional(),
+      backingIndices: z.number(),
+    })
+  ),
 };
 
 export const LIST_SHARDS_OUTPUT = {

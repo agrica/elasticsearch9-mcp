@@ -38,7 +38,65 @@ describe("output at cluster scale", () => {
     const text = textOf(result);
 
     expect(resultBytes(result)).toBeLessThanOrEqual(CEILING + 300);
-    expect(text).toContain("Found 365 indices");
+    // "0 data streams and 365 indices" — the headline now also reports data
+    // streams, which this fixture (plain daily indices, no `.ds-` names) has
+    // none of.
+    expect(text).toContain("Found 0 data streams and 365 indices");
+  });
+
+  it("folds a year of one data stream's backing indices into a handful of bytes", async () => {
+    // `dailyIndices()` names its rows `logs-2025.MM.DD`, not `.ds-` backing
+    // names, so it never exercises the fold this task adds — every one of
+    // those 365 rows is a plain index, and the default answer is exactly as
+    // large with or without the data-stream lookup. This fixture is the case
+    // the fold exists for: 365 backing indices all owned by one data stream,
+    // the shape a year of daily-rollover logging actually produces.
+    const backingIndices = dailyIndices().map((index) => ({
+      ...index,
+      index: `.ds-${index.index}-000001`,
+    }));
+    const dataStreamBody = {
+      data_streams: [
+        {
+          name: "logs-app",
+          status: "GREEN",
+          generation: 365,
+          template: "logs-app-tpl",
+          indices: backingIndices.map((index) => ({
+            index_name: index.index,
+            index_uuid: index.uuid,
+          })),
+        },
+      ],
+    };
+
+    const { client: quietClient, mock: quietMock } = createMockedClient();
+    capture(quietMock, { method: "GET", path: "/_cat/indices/*" }, backingIndices);
+    capture(quietMock, { method: "GET", path: "/_data_stream/*" }, dataStreamBody);
+    const quiet = await listIndices(quietClient);
+
+    // Measured: 339 bytes with the fold, 32 874 verbose (both fixtures below
+    // the shared 33 068-byte ceiling, `CEILING + 300`). The fold makes the
+    // answer smaller, never larger, so nothing in this file needed raising —
+    // the 365 backing rows that used to cost ~22 KB of text now cost the data
+    // stream's own summary line plus the "hidden" notice. The 2 000-byte figure
+    // below pins the regression this test actually guards against: a caller
+    // must not still be charged for the 365 backing rows by default.
+    expect(resultBytes(quiet)).toBeLessThanOrEqual(2_000);
+    expect(textOf(quiet)).toContain("logs-app");
+    expect(textOf(quiet)).toContain("365 backing indices hidden");
+    expect(textOf(quiet)).not.toContain(".ds-logs-2025");
+
+    const { client: verboseClient, mock: verboseMock } = createMockedClient();
+    capture(verboseMock, { method: "GET", path: "/_cat/indices/*" }, backingIndices);
+    capture(verboseMock, { method: "GET", path: "/_data_stream/*" }, dataStreamBody);
+    const verbose = await listIndices(verboseClient, undefined, true);
+
+    // Asking for the rows back still fits the same shared ceiling as the
+    // plain daily-indices fixture above — the one extra data-stream summary
+    // line costs only a few dozen bytes.
+    expect(resultBytes(verbose)).toBeLessThanOrEqual(CEILING + 300);
+    expect(textOf(verbose)).toContain(".ds-logs-2025");
   });
 
   it("keeps list_shards under budget for 2190 shards, verbose or not", async () => {
