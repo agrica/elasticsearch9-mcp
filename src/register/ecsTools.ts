@@ -220,10 +220,10 @@ export function registerEcsTools(
     {
       title: "Top values of a field",
       description:
-        "The most frequent values of one field over the window, with counts and shares. Use it to learn what a cluster actually indexes — the real spellings of log.level, which services exist — before filtering on a guess. A free-text or identifier field answers with one value per event rather than categories, and the tool warns when it detects that.",
+        "The most frequent values of one field over the window, with counts and shares. Use it to learn what a cluster actually indexes — the real spellings of log.level, which services exist — before filtering on a guess.",
       inputSchema: {
         field: requiredText(
-          "Field to count values of, e.g. log.level, service.name, error.type. Any field can be grouped, analysed text such as message included — ES|QL groups the whole value where the query DSL used to refuse it. field_caps lists the keyword fields.",
+          "Field to count values of, e.g. log.level, service.name, error.type. Any field works, including analysed text; a free-text or identifier field answers per event, flagged. field_caps lists keywords.",
           "Field name is required"
         ),
         ...LOG_FILTERS,
