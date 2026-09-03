@@ -264,21 +264,51 @@ export function createClientOptions(
 
 /**
  * Read a numeric setting, falling back to the schema default when the variable
- * is absent or not a number.
+ * is absent or unusable.
  *
  * Returning `undefined` rather than a number is what lets zod's `.default()`
  * stay the single place the default is written. A malformed value is reported
  * and ignored: refusing to start because `ES_MAX_RETRIES=three` would take the
  * whole session down over a setting with a sane fallback.
+ *
+ * **`min` is why this takes a domain rather than only checking for a number.**
+ * The rule above was half enforced: this function tested `Number.isFinite`, so
+ * `three` was caught here while `-1`, `3.5` and `0` passed and were rejected by
+ * zod's `.int().positive()` instead — which is fatal, through `main()`'s catch.
+ * That asymmetry was accidental, not reasoned; nothing makes `-1` a more
+ * meaningful retry count than `three`, and on a stdio server a fatal startup is
+ * a dead entry in the client's server list.
+ *
+ * The distinction worth keeping is the one drawn elsewhere in this file: a
+ * setting with a safe default degrades, an identity does not. A partial OAuth2
+ * block stays fatal on purpose.
+ *
+ * Every consumer of these values wants a whole number — milliseconds, a retry
+ * count, a byte ceiling — so a fractional value is refused here as well, rather
+ * than being silently floored into a value the operator did not write.
  */
-function readNumber(name: string, raw: string | undefined): number | undefined {
+function readNumber(
+  name: string,
+  raw: string | undefined,
+  min: number
+): number | undefined {
   if (raw === undefined || raw.trim() === "") return undefined;
 
   const value = Number(raw.trim());
+
   if (!Number.isFinite(value)) {
     console.error(`${name}="${raw}" is not a number; using the default.`);
     return undefined;
   }
+  if (!Number.isInteger(value)) {
+    console.error(`${name}="${raw}" is not a whole number; using the default.`);
+    return undefined;
+  }
+  if (value < min) {
+    console.error(`${name}="${raw}" is below the minimum of ${min}; using the default.`);
+    return undefined;
+  }
+
   return value;
 }
 
@@ -385,9 +415,14 @@ export function loadConfigFromEnv(): ElasticsearchConfigInput {
     // No un-prefixed fallback, for the ES_ADMIN_TOOLS reason.
     esqlTools: readFlag(process.env.ES_ESQL_TOOLS),
     instanceLabel: process.env.ES_INSTANCE_LABEL ?? "",
-    requestTimeoutMs: readNumber("ES_REQUEST_TIMEOUT", process.env.ES_REQUEST_TIMEOUT),
-    maxRetries: readNumber("ES_MAX_RETRIES", process.env.ES_MAX_RETRIES),
-    maxResultBytes: readNumber("ES_MAX_RESULT_BYTES", process.env.ES_MAX_RESULT_BYTES),
+    // The minima mirror the schema's own bounds, which is the point: the loader
+    // must not hand zod a value zod will refuse, because there the refusal is
+    // fatal. `maxRetries` allows 0 — disabling retries is a real setting — and
+    // the other two do not, since neither a zero-millisecond timeout nor a
+    // zero-byte result ceiling is a configuration anyone means.
+    requestTimeoutMs: readNumber("ES_REQUEST_TIMEOUT", process.env.ES_REQUEST_TIMEOUT, 1),
+    maxRetries: readNumber("ES_MAX_RETRIES", process.env.ES_MAX_RETRIES, 0),
+    maxResultBytes: readNumber("ES_MAX_RESULT_BYTES", process.env.ES_MAX_RESULT_BYTES, 1),
     oauth: readOAuthFromEnv(),
   };
 } 

@@ -82,9 +82,16 @@ reach them at all.
 * `delete_by_query`: delete every document matching a query — **asynchronous**, it returns a task id and the deletion continues in the background
 * `delete_index_template`: delete an index template
 
-Even with the flag on, these refuse a wildcard, a comma-separated list, `*` and
-`_all`: they act on one named index at a time. A model that mistakes `logs-*`
-for a single index gets a refusal instead of an emptied cluster.
+Even with the flag on, all four refuse a wildcard, a comma-separated list, `*`
+and `_all`: they act on one named target at a time — one index, or for
+`delete_index_template` one template. A model that mistakes `logs-*` for a
+single index gets a refusal instead of an emptied cluster, and nothing is sent
+to the cluster when it does.
+
+That last point covers `delete_index_template` too, which is worth saying
+because the API behind it does not: `DELETE /_index_template/<name>` accepts a
+comma-separated list and wildcards, so `*` there would remove every composable
+template on the cluster. This server refuses it.
 
 ### `ES_ECS_TOOLS=true` — ECS log search (read-only)
 
@@ -352,9 +359,9 @@ The Elasticsearch MCP Server supports configuration options to connect to your E
 | `ES_OAUTH_SCOPE` | Scope to request, if the provider needs one. | No |
 | `ES_OAUTH_AUDIENCE` | Audience to request. Auth0 needs it to issue a JWT; Keycloak and Azure AD use `ES_OAUTH_SCOPE` instead. | No |
 | `ES_OAUTH_AUTH_STYLE` | `post` (default) sends the credentials in the form body; `basic` sends them in an HTTP Basic header. | No |
-| `ES_REQUEST_TIMEOUT` | Per-request timeout in milliseconds. Default `30000` — raise it if aggregations over many indices time out. | No |
-| `ES_MAX_RETRIES` | Retries per request. Default `3`; `0` disables them. | No |
-| `ES_MAX_RESULT_BYTES` | Ceiling on one tool result. Default `32768`. Past it, detail is omitted and the result says so. | No |
+| `ES_REQUEST_TIMEOUT` | Per-request timeout in milliseconds. Default `30000` — raise it if aggregations over many indices time out. Must be a whole number of 1 or more. | No |
+| `ES_MAX_RETRIES` | Retries per request. Default `3`; `0` disables them. Must be a whole number of 0 or more. | No |
+| `ES_MAX_RESULT_BYTES` | Ceiling on one tool result. Default `32768`. Past it, detail is omitted and the result says so. Must be a whole number of 1 or more. | No |
 | `ES_INSTANCE_LABEL` | Free-text name of this deployment, e.g. `production`. Shown as the server title, so several instances declared side by side are distinguishable. | No |
 | `ES_ADMIN_TOOLS` | `true` to also expose the read-only diagnostic tools. Default off. | No |
 | `ES_ALLOW_DESTRUCTIVE` | `true` to also expose the irreversible tools. Default off. | No |
@@ -449,8 +456,26 @@ your own configuration.
 
 ### Surface changes
 
-Three changes to tools already published in earlier releases, recorded together
+Four changes to tools already published in earlier releases, recorded together
 because this is what a reader most needs told:
+
+* **Eight tools now trim a large answer instead of returning all of it.**
+  `get_document`, `get_aliases`, `get_index_template`, `elasticsearch_health`
+  and `create_mapping`, plus `list_tasks`, `explain_allocation` and `get_task`
+  behind `ES_ADMIN_TOOLS`, went through the same output budget the rest of the
+  server already used. They were unbounded: a 2 MB document came back as
+  2 000 125 bytes — about 500 000 tokens — in one result, and
+  `elasticsearch_health` with `includeIndices` came to 52 417 over a year of
+  daily indices. Each now caps at `ES_MAX_RESULT_BYTES` (32 KiB by default) and
+  says so with a `[Result budget: …]` notice when something was cut.
+
+  Two details a consumer will notice. **The count moved into the summary**, so
+  it survives the trim: `get_aliases` opens with "5000 indices carry an alias"
+  and `get_index_template` with "500 index templates", which is what lets a
+  shortened list be told from a complete one. And `get_index_template` no
+  longer returns one fragment per template — the templates arrive in chunks,
+  and `elasticsearch_health` additionally names the not-green indices up front,
+  so the line that says what is broken cannot be the line the budget drops.
 
 * **`list_indices` no longer lists backing indices by default.** It now also
   calls `indices.getDataStream`, so a data stream appears as an entry in its

@@ -4,6 +4,7 @@ import {
   deleteDocument,
   deleteIndex,
 } from "../src/tools/destructive.js";
+import { deleteIndexTemplate } from "../src/tools/createIndexTemplate.js";
 import {
   capture,
   createMockedClient,
@@ -38,6 +39,23 @@ describe("destructive guardrails", () => {
     expect(hasErrorFragment(result)).toBe(true);
     expect(call.requests).toHaveLength(0);
   });
+
+  // `delete_index_template` is registered in the destructive set, so the same
+  // guardrail applies to it. The API it calls takes `Names` — a comma-separated
+  // list, wildcards supported — so `*` there deletes every composable template
+  // on the cluster in one call.
+  it.each(dangerous)(
+    "delete_index_template refuses %s without calling the cluster",
+    async (target) => {
+      const { client, mock } = createMockedClient();
+      const call = capture(mock, { method: "DELETE", path: "/*" }, { acknowledged: true });
+
+      const result = await deleteIndexTemplate(client, target);
+
+      expect(hasErrorFragment(result)).toBe(true);
+      expect(call.requests, "no request may reach the cluster").toHaveLength(0);
+    }
+  );
 
   it("deletes a concrete index and says the documents went with it", async () => {
     const { client, mock } = createMockedClient();

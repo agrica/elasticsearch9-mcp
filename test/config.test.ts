@@ -185,6 +185,7 @@ describe("loadConfigFromEnv", () => {
     "ES_ECS_TOOLS", "ECS_TOOLS",
     "ES_ECS_INDEX_PATTERN", "ECS_INDEX_PATTERN",
     "ES_ESQL_TOOLS", "ESQL_TOOLS",
+    "ES_REQUEST_TIMEOUT", "ES_MAX_RETRIES", "ES_MAX_RESULT_BYTES",
   ];
   let saved: Record<string, string | undefined>;
 
@@ -429,5 +430,64 @@ describe("loadConfigFromEnv", () => {
     process.env.ESQL_TOOLS = "true";
 
     expect(loadConfigFromEnv().esqlTools).toBe(false);
+  });
+
+  /**
+   * A numeric setting with a safe default must never take the session down.
+   *
+   * That rule was already written on `readNumber`, and only half enforced: it
+   * tested `Number.isFinite`, so `three` was caught and reported while `-1`,
+   * `3.5` and `0` sailed past into zod's `.int().positive()` and became a fatal
+   * startup error. On a stdio server a fatal startup is a dead server in the
+   * client's list, which is a high price for a mistyped retry count — and the
+   * asymmetry was accidental rather than reasoned: nothing makes `-1` a more
+   * meaningful retry count than `three`.
+   *
+   * The identity to hold onto: a *substituted identity* is worth refusing to
+   * start over (a partial OAuth2 block is fatal, deliberately). A retry count
+   * is not.
+   */
+  const outOfDomain: [string, string][] = [
+    ["ES_MAX_RETRIES", "-1"],
+    ["ES_MAX_RETRIES", "3.5"],
+    ["ES_MAX_RETRIES", "NaN"],
+    ["ES_REQUEST_TIMEOUT", "0"],
+    ["ES_REQUEST_TIMEOUT", "-5000"],
+    ["ES_REQUEST_TIMEOUT", "1e400"],
+    ["ES_MAX_RESULT_BYTES", "-5"],
+    ["ES_MAX_RESULT_BYTES", "1024.5"],
+  ];
+
+  it.each(outOfDomain)(
+    "falls back to the default for %s=%s instead of refusing to start",
+    (key, value) => {
+      process.env.ES_HOST = "http://localhost:9200";
+      process.env[key] = value;
+
+      // The whole point: this must not throw, and the schema must accept what
+      // the loader produced.
+      const config = loadConfigFromEnv();
+      expect(() => ConfigSchema.parse(config)).not.toThrow();
+
+      const parsed = ConfigSchema.parse(config);
+      expect(parsed.maxRetries).toBe(3);
+      expect(parsed.requestTimeoutMs).toBe(30_000);
+      expect(parsed.maxResultBytes).toBe(32_768);
+    }
+  );
+
+  it("still honours a valid numeric setting", () => {
+    process.env.ES_HOST = "http://localhost:9200";
+    process.env.ES_MAX_RETRIES = "0";
+    process.env.ES_REQUEST_TIMEOUT = "60000";
+    process.env.ES_MAX_RESULT_BYTES = "65536";
+
+    const parsed = ConfigSchema.parse(loadConfigFromEnv());
+
+    // 0 retries is a legitimate setting, not a rejected one — the lower bound
+    // on `maxRetries` is 0 and not 1.
+    expect(parsed.maxRetries).toBe(0);
+    expect(parsed.requestTimeoutMs).toBe(60_000);
+    expect(parsed.maxResultBytes).toBe(65_536);
   });
 });

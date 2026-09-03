@@ -35,9 +35,15 @@ export function registerDestructiveTools(
     "delete_index_template",
     {
       title: "Delete an index template",
-      description: "Delete a composable index template. Indices already created keep their settings.",
+      // The refusal is named here for the `delete_index` reason: the API accepts
+      // a wildcard and a comma-separated list, so a caller that does not know
+      // this tool refuses them would read a refusal as a cluster error.
+      description: "Delete a composable index template. Indices already created keep their settings. One concrete template name only: wildcards and lists are refused.",
       inputSchema: {
-        name: requiredText("Template name", "Template name is required")
+        name: requiredText(
+          "Exact template name. No wildcard, no comma-separated list.",
+          "Template name is required"
+        )
       },
       annotations: { readOnlyHint: false, destructiveHint: true, idempotentHint: false, openWorldHint: true },
     },

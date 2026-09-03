@@ -10,8 +10,34 @@
 /** `15m`, `2h`, `7d` — a bare duration, meaning "ago". */
 const DURATION = /^(\d+)(s|m|h|d|w)$/;
 
-/** A date Elasticsearch will parse: ISO-8601, or epoch milliseconds. */
-const ABSOLUTE = /^(\d{4}-\d{2}-\d{2}([T ].*)?|\d{10,})$/;
+/**
+ * A date Elasticsearch will parse: ISO-8601, or epoch milliseconds.
+ *
+ * Thirteen digits, not ten. Elasticsearch reads a bare number on a date field
+ * as `epoch_millis`, so the ten digits of an epoch *in seconds* resolve to
+ * 1970 — `1756900000` becomes 1970-01-21. This pattern was `\d{10,}`, which
+ * accepted exactly that and produced a window in the wrong decade returning
+ * nothing: the silent-wrong-window failure this module's own comment says it
+ * exists to prevent.
+ *
+ * A ten-digit value is therefore refused rather than multiplied by a thousand.
+ * It is ambiguous, not wrong, and guessing what the caller meant is how the
+ * same failure returns in a different form. Thirteen digits is 2001-09-09
+ * onward, which covers every timestamp a log cluster holds.
+ */
+const ABSOLUTE = /^(\d{4}-\d{2}-\d{2}([T ].*)?|\d{13,})$/;
+
+/**
+ * A bare number long enough to be an epoch in the wrong unit.
+ *
+ * Nine to twelve digits: epoch seconds has been ten digits since 2001 and nine
+ * before that, so this is the range where the caller plainly meant a timestamp
+ * and got the unit wrong. Shorter than that — `15`, `2026` — is a typo for a
+ * duration or a date, and telling someone who typed `15` about epoch units
+ * would send them looking in the wrong place, so those fall through to the
+ * general message listing the accepted forms.
+ */
+const EPOCH_IN_SECONDS = /^\d{9,12}$/;
 
 export type TimeBound =
   | { ok: true; value: string }
@@ -33,6 +59,22 @@ export function resolveBound(value: string, parameter: string): TimeBound {
     return { ok: true, value: trimmed };
   }
   if (ABSOLUTE.test(trimmed)) return { ok: true, value: trimmed };
+
+  // A bare number that is not long enough to be milliseconds gets its own
+  // message, because the generic one would send the caller looking for a typo
+  // in a value that has none — it is the *unit* that is wrong, and
+  // Elasticsearch would have accepted it and answered from 1970.
+  if (EPOCH_IN_SECONDS.test(trimmed)) {
+    return {
+      ok: false,
+      reason:
+        `\`${parameter}\` as a bare number must be epoch milliseconds — 13 ` +
+        `digits or more — because that is how Elasticsearch reads one on a date ` +
+        `field. "${trimmed}" has ${trimmed.length}, so it looks like seconds ` +
+        `and would resolve to 1970. Multiply it by 1000, or pass a duration ago ` +
+        `("15m", "2h", "7d") or an ISO date ("2026-08-25T10:00:00Z").`,
+    };
+  }
 
   return {
     ok: false,

@@ -91,8 +91,13 @@ jobs:
       # Closing stdin ends the stdio session, so the container exits on its own.
       - name: Check the image answers an MCP handshake
         run: |
+          # 2025-06-18 is the specification this server is audited against — see
+          # the conformance section of CLAUDE.md. It used to say 2024-11-05,
+          # which the SDK negotiates happily, so nothing broke; but a handshake
+          # check that exercises a version the project does not claim proves
+          # less than it looks like it does.
           cat > handshake.jsonl <<'JSONL'
-          {"jsonrpc":"2.0","id":1,"method":"initialize","params":{"protocolVersion":"2024-11-05","capabilities":{},"clientInfo":{"name":"ci","version":"1.0.0"}}}
+          {"jsonrpc":"2.0","id":1,"method":"initialize","params":{"protocolVersion":"2025-06-18","capabilities":{},"clientInfo":{"name":"ci","version":"1.0.0"}}}
           {"jsonrpc":"2.0","method":"notifications/initialized"}
           {"jsonrpc":"2.0","id":2,"method":"tools/list","params":{}}
           JSONL

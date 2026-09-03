@@ -37,6 +37,15 @@ startCommand:
       esOauthClientSecret:
         type: string
         description: OAuth2 client secret (required once the token URL is set)
+      # ES_OAUTH_CLIENT_SECRET_FILE has deliberately no key here, and the
+      # absence is the decision rather than an oversight — CLAUDE.md asks for
+      # this file, README.md and the Dockerfile to stay in step, so the reason
+      # is written down instead of being left as a gap. That variable exists so
+      # an operator can keep the secret out of the process environment by
+      # mounting it as a file, which is a Docker and Kubernetes affordance. A
+      # Smithery deployment has no volume to mount and no path to point at, so
+      # a config key for it could only ever name a file that is not there.
+      # Smithery deployments pass the secret through esOauthClientSecret above.
       esOauthScope:
         type: string
         description: Scope to request, if the provider needs one

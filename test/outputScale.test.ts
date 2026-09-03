@@ -1,19 +1,37 @@
 import { describe, expect, it } from "vitest";
 import { DEFAULT_MAX_RESULT_BYTES } from "../src/outputBudget.js";
 import { listIndices } from "../src/tools/listIndices.js";
-import { listNodes, listShards } from "../src/tools/diagnostics.js";
+import {
+  explainAllocation,
+  listNodes,
+  listShards,
+} from "../src/tools/diagnostics.js";
+import { getDocument } from "../src/tools/getDocument.js";
+import { getAliases } from "../src/tools/aliases.js";
+import { getTask, listTasks } from "../src/tools/tasks.js";
+import { getIndexTemplate } from "../src/tools/createIndexTemplate.js";
+import { getClusterHealth } from "../src/tools/getClusterHealth.js";
+import { createMapping } from "../src/tools/createMapping.js";
 import { search } from "../src/tools/search.js";
 import { getMappings } from "../src/tools/getMappings.js";
 import { searchLogs } from "../src/tools/ecs/searchLogs.js";
 import { logHistogram } from "../src/tools/ecs/logHistogram.js";
 import { capture, createMockedClient, textOf } from "./support/mockClient.js";
 import {
+  aliasesFor,
+  allocationDecisions,
   dailyIndices,
   ecsLogHits,
+  fatDocument,
+  healthWithIndices,
+  indexTemplates,
   logHits,
+  manyFields,
   nodesFor,
   resultBytes,
+  runningTasks,
   shardsFor,
+  taskWithFailures,
   textBytes,
 } from "./support/scaleFixtures.js";
 
@@ -23,11 +41,35 @@ import {
  * Before the output budget, these exact fixtures produced 385 469 bytes from
  * `list_shards`, 127 716 from a `size: 500` search and 54 405 from
  * `list_indices` — while the whole `tools/list` payload the project rations is
- * 15 871. The tool list was budgeted and the tool output was not.
+ * 13 949 for the default set. The tool list was budgeted and the tool output
+ * was not.
  *
  * These tests exist so that stops being true only deliberately.
  */
 const CEILING = DEFAULT_MAX_RESULT_BYTES;
+
+/**
+ * The fixture's own contract, asserted before anything is measured against it.
+ *
+ * `dailyIndices` used to name its rows by `logs-2025.${i%12+1}.${i%28+1}`,
+ * whose period is lcm(12, 28) = 84 — so a "year of daily indices" carried 365
+ * rows under only 84 distinct names. `_cat/indices` returns an array, so the
+ * count survived there and the shard and index measurements were right. But
+ * `_cluster/health` returns `indices` keyed *by name*, so building it with
+ * `Object.fromEntries` silently collapsed the fixture to 84 entries and
+ * measured `elasticsearch_health` at 12 234 bytes where 365 real indices
+ * produce 52 417. A fixture that under-measures by 4.3x is worse than no
+ * fixture: it reports a tool as within budget when it is not.
+ */
+describe("the scale fixtures themselves", () => {
+  it("names every daily index distinctly, so a name-keyed response is not collapsed", () => {
+    const indices = dailyIndices();
+    const names = new Set(indices.map((index) => index.index));
+
+    expect(indices).toHaveLength(365);
+    expect(names.size, "365 rows must be 365 distinct index names").toBe(365);
+  });
+});
 
 describe("output at cluster scale", () => {
   it("keeps list_indices under budget for a year of daily indices", async () => {
@@ -325,5 +367,154 @@ describe("output at cluster scale", () => {
 
     expect(text).toContain("24 nodes");
     expect(text).not.toContain("Result budget");
+  });
+});
+
+/**
+ * The second pass: the eight tools the first one never measured.
+ *
+ * The first output-budget pass covered the tools that were obviously large, and
+ * `get_mappings` was found later only because someone measured it. These eight
+ * are the rest of that list, and six of them are in the always-on default set —
+ * so a deployment that enables nothing can still lose a session to one call.
+ *
+ * Every one of these ceilings was an overrun before the fix, measured against
+ * these exact fixtures:
+ *
+ *   get_document           2 000 125 B    (61x the budget)
+ *   explain_allocation       160 422 B    (4.9x)
+ *   get_aliases              218 980 B    (6.7x)
+ *   list_tasks               211 971 B    (6.5x)
+ *   create_mapping            77 976 B    (2.4x)
+ *   get_index_template        57 183 B    (1.7x)
+ *   elasticsearch_health      52 417 B    (1.6x)
+ *   get_task              unbounded, with the status printed verbatim
+ *
+ * Each test asserts two things, and the second matters as much as the first: a
+ * trim that is not announced is a wrong answer rather than a partial one.
+ */
+describe("output at cluster scale, second pass", () => {
+  const announcesTheTrim = (result: Parameters<typeof textOf>[0]) =>
+    expect(textOf(result)).toContain("Result budget");
+
+  it("keeps get_document bounded on a two-megabyte document", async () => {
+    const { client, mock } = createMockedClient();
+    capture(mock, { method: "GET", path: "/docs/_doc/1" }, fatDocument());
+
+    const result = await getDocument(client, "docs", "1");
+
+    expect(resultBytes(result)).toBeLessThanOrEqual(CEILING + 300);
+    announcesTheTrim(result);
+    // The identity of the document survives the trim: losing that leaves the
+    // caller unable to tell which document was answered.
+    expect(textOf(result)).toContain('"1"');
+  });
+
+  it("keeps get_aliases bounded on a cluster of five thousand aliased indices", async () => {
+    // 5 000 rather than 365, because 365 aliased indices come to about 16 KB
+    // and fit — so a year of daily indices does not exercise the bound. This is
+    // the scale that overran: a cluster holding several log types at daily
+    // rollover, or one at hourly, reaches five thousand indices, and the
+    // measurement that opened this finding was 218 980 bytes there.
+    const { client, mock } = createMockedClient();
+    capture(mock, { method: "GET", path: "/_alias" }, aliasesFor(dailyIndices(5_000)));
+
+    const result = await getAliases(client);
+
+    expect(resultBytes(result)).toBeLessThanOrEqual(CEILING + 300);
+    announcesTheTrim(result);
+    // The count is the summary, so it survives whatever the budget cuts.
+    expect(textOf(result)).toContain("5000 indices carry an alias");
+  });
+
+  it("keeps list_tasks bounded on a busy cluster", async () => {
+    const { client, mock } = createMockedClient();
+    capture(mock, { method: "GET", path: "/_tasks" }, runningTasks(3_000));
+
+    const result = await listTasks(client);
+
+    expect(resultBytes(result)).toBeLessThanOrEqual(CEILING + 300);
+    announcesTheTrim(result);
+    expect(textOf(result)).toContain("3000 tasks");
+  });
+
+  it("keeps get_index_template bounded on a cluster full of templates", async () => {
+    const { client, mock } = createMockedClient();
+    capture(mock, { method: "GET", path: "/_index_template" }, {
+      index_templates: indexTemplates(500),
+    });
+
+    const result = await getIndexTemplate(client);
+
+    expect(resultBytes(result)).toBeLessThanOrEqual(CEILING + 300);
+    announcesTheTrim(result);
+    expect(textOf(result)).toContain("500");
+  });
+
+  it("keeps elasticsearch_health bounded when asked for per-index detail", async () => {
+    const { client, mock } = createMockedClient();
+    capture(mock, { method: "GET", path: "/_cluster/health" }, healthWithIndices(dailyIndices()));
+
+    const result = await getClusterHealth(client, true);
+
+    expect(resultBytes(result)).toBeLessThanOrEqual(CEILING + 300);
+    announcesTheTrim(result);
+    // The cluster-level answer is the summary and never goes: a caller that
+    // loses the status has lost what it asked for.
+    expect(textOf(result)).toContain("Status: green");
+  });
+
+  it("keeps create_mapping bounded when it echoes a thousand-field mapping", async () => {
+    const { client, mock } = createMockedClient();
+    capture(mock, { method: "HEAD", path: "/logs" }, "");
+    capture(mock, { method: "PUT", path: "/logs/_mapping" }, { acknowledged: true });
+    capture(mock, { method: "GET", path: "/logs/_mapping" }, {
+      logs: { mappings: { properties: manyFields(1_000) } },
+    });
+
+    const result = await createMapping(client, "logs", {
+      properties: { level: { type: "keyword" } },
+    });
+
+    expect(resultBytes(result)).toBeLessThanOrEqual(CEILING + 300);
+    announcesTheTrim(result);
+    // The write happened, and that is the part a caller must not lose to a
+    // budget: reporting a successful write as a trimmed blob would be worse
+    // than useless.
+    expect(textOf(result)).toContain("Updated mapping");
+  });
+
+  it("keeps explain_allocation bounded on a hundred-node cluster", async () => {
+    const { client, mock } = createMockedClient();
+    capture(mock, { method: "POST", path: "/_cluster/allocation/explain" }, {
+      index: "logs-2025.09.03",
+      shard: 0,
+      primary: true,
+      current_state: "unassigned",
+      unassigned_info: { reason: "NODE_LEFT" },
+      allocate_explanation: "cannot allocate because allocation is not permitted to any of the nodes",
+      node_allocation_decisions: allocationDecisions(100, 8),
+    });
+
+    const result = await explainAllocation(client, "logs-2025.09.03", 0, true);
+
+    expect(resultBytes(result)).toBeLessThanOrEqual(CEILING + 300);
+    announcesTheTrim(result);
+    // The diagnosis is the summary: the state, why it is unassigned, and the
+    // allocator's own sentence. The per-node decisions are the detail.
+    expect(textOf(result)).toContain("NODE_LEFT");
+    expect(textOf(result)).toContain("cannot allocate");
+  });
+
+  it("keeps get_task bounded when a reindex failed two thousand times", async () => {
+    const { client, mock } = createMockedClient();
+    capture(mock, { method: "GET", path: "/_tasks/es-node-1:428" }, taskWithFailures(2_000));
+
+    const result = await getTask(client, "es-node-1:428");
+
+    expect(resultBytes(result)).toBeLessThanOrEqual(CEILING + 300);
+    announcesTheTrim(result);
+    // Whether the task finished is the answer; the failure list is detail.
+    expect(textOf(result)).toContain("completed");
   });
 });

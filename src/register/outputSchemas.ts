@@ -3,7 +3,7 @@ import { z } from "zod";
 /**
  * The output schemas of the five tools whose answer is genuinely tabular.
  *
- * Five, not twenty-six. An `outputSchema` is paid for on every session, in the
+ * Five, not thirty-five. An `outputSchema` is paid for on every session, in the
  * `tools/list` payload, and earns that only where a caller would otherwise parse
  * prose: rows of indices, rows of shards, an index's settings, an index's
  * fields. `search` hits are documents of arbitrary shape, `bulk` returns a

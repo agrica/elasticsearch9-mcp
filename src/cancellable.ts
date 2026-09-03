@@ -5,7 +5,7 @@ import type { Client } from "@elastic/elasticsearch";
  * client cancels the call.
  *
  * Binding cancellation to the *client* rather than threading an `AbortSignal`
- * through every tool is deliberate. There are forty-three tool functions, and
+ * through every tool is deliberate. There are thirty-five tool functions, and
  * `src/server.ts` re-exports all of them as this package's library surface:
  * adding a trailing `signal` parameter to each would change every public
  * signature, every test call and `scripts/smoke.mjs`, to express one thing —

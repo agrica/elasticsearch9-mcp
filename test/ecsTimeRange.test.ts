@@ -36,6 +36,37 @@ describe("resolveBound", () => {
     });
   });
 
+  /**
+   * Ten digits is epoch *seconds*, and Elasticsearch reads a bare number on a
+   * date field as `epoch_millis`.
+   *
+   * So `1756900000` used to be accepted and resolved to 1970-01-21 — a window
+   * thirteen years wide, in the wrong decade, returning nothing. That is the
+   * exact failure this module's own doc comment says it exists to prevent: "a
+   * value silently treated as something else would return documents from the
+   * wrong window, and a window is exactly what a caller cannot check by looking
+   * at the answer." The regex said `\d{10,}` while the comment said
+   * milliseconds.
+   *
+   * Refusing is right rather than multiplying by 1000: a ten-digit number is
+   * ambiguous, not wrong, and guessing which the caller meant is how the
+   * silent-wrong-window failure comes back wearing a different hat.
+   */
+  it("refuses a ten-digit epoch, which is seconds and would land in 1970", () => {
+    const result = resolveBound("1756900000", "since");
+
+    expect(result.ok).toBe(false);
+    if (result.ok) return;
+    expect(result.reason).toContain("millisecond");
+  });
+
+  it("still accepts a thirteen-digit epoch, which is milliseconds", () => {
+    expect(resolveBound("1756900000000", "until")).toEqual({
+      ok: true,
+      value: "1756900000000",
+    });
+  });
+
   it("trims, because a value pasted into a config carries whitespace", () => {
     expect(resolveBound("  15m  ", "since")).toEqual({ ok: true, value: "now-15m" });
   });

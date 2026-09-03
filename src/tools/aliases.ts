@@ -1,10 +1,17 @@
 import { Client } from "@elastic/elasticsearch";
 import { textFragment, toolError, type ToolResult } from "../toolResult.js";
+import { budgeted, chunkedLines } from "../outputBudget.js";
 
 /**
  * Which aliases point where. A caller needs this to know whether a name it is
  * about to query is a concrete index or an alias — which changes what
  * `get_mappings` returns, and what a write would hit.
+ *
+ * Budgeted, because called without an index this is a whole-cluster listing and
+ * nothing bounds how many indices carry an alias: measured over a year of daily
+ * indices, 218 980 bytes. The count is the summary and the lines are detail, so
+ * a trimmed answer still says how many aliases exist rather than implying that
+ * what fit is all there is.
  */
 export async function getAliases(
   esClient: Client,
@@ -39,12 +46,11 @@ export async function getAliases(
         : [];
     });
 
-    return {
-      content: [
-        textFragment(`${described.length} indices carry an alias`),
-        textFragment(described.join("\n") || "none"),
-      ],
-    };
+    return budgeted({
+      summary: [textFragment(`${described.length} indices carry an alias`)],
+      detail: chunkedLines(described.join("\n")),
+      hint: "Pass `index` with a wildcard (`logs-2026.08.*`) to ask about fewer indices.",
+    });
   } catch (error) {
     return toolError("Get aliases failed", error);
   }
