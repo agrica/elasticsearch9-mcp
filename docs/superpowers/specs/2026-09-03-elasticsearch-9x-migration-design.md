@@ -228,6 +228,43 @@ dotted Java name as **one** token, so `java.lang.OutOfMemoryError` matches and
 `OutOfMemoryError` does not. The qualified form is what `error.type` holds and
 what `error_summary` prints, so the natural workflow works.
 
+### Measured: what `ignore_above` does and does not suppress
+
+Two claims above rest on the same mapping detail, so both were measured on the
+live cluster with a control in the same index rather than argued from the
+documentation. `probe-wildcard-agg`, on 9.1.0, one 2673-character trace and one
+40-character trace indexed into a `wildcard` field and a
+`keyword`/`ignore_above: 1024` field at once:
+
+```
+terms agg on the wildcard field  -> 2 buckets, key lengths [40, 2673]
+terms agg on the keyword field   -> 1 bucket,  key lengths [40]
+exists on the wildcard field     -> both documents
+exists on the keyword field      -> the short one only
+```
+
+So `wildcard` really does aggregate a trace of any length, and the control shows
+the old typing dropping the long one — silently, which is what made it a hazard
+rather than an inconvenience. A `wildcard` field also accepts no `ignore_above`
+of its own; the mapping came back exactly as written.
+
+The mirror question belongs to the 7.x project, which still has the ECS 1.x
+typing, and was settled for it in a separate probe: a `keyword` parent's
+`ignore_above` does **not** suppress its `text` multi-field. A token at character
+2693 of a 2732-character value is findable through `<field>.text` while the
+parent has no term, no `exists` and no bucket. Identical on 7.8.0 and 9.1.0, so
+the behaviour is not a version difference. That is what justifies putting
+`error.stack_trace.text` in the `multi_match` list here regardless of trace
+length.
+
+One methodological note, because it cost a false negative: the first run of that
+probe reported the token unfindable, and the query was at fault rather than the
+engine. The sentinels were `SentinelFrame` and `IllegalStateException`, each
+sitting inside a dotted Java name that the standard analyser keeps as **one**
+token — the very nuance this migration added to the tool description. The control
+is what exposed it. A probe of this kind needs standalone sentinels, asserted
+through `_analyze` before any null result is believed.
+
 ### Still not verified
 
 - Authentication against a real cluster or gateway, including the corrected
@@ -263,7 +300,8 @@ deployment's ECS logs are probably a data stream rather than an index.
   doc_values and no `keyword` sub-field, exactly like the `text` it replaced.
   What it does buy is `error.stack_trace`: `wildcard` rather than
   `keyword`/`ignore_above`, so aggregating it no longer drops long traces
-  silently, and its `.text` multi-field makes stack traces searchable.
+  silently, and its `.text` multi-field makes stack traces searchable. Both
+  halves are measured, not reasoned — see below.
 - **The M8ven badge — removed.** It carried the slug
   `agrica-elasticsearch7-mcp-1yus5i`, which identifies the `elasticsearch7-mcp`
   project on an external service, so it did not belong on this repository at all.
