@@ -148,9 +148,9 @@ wrong data.
 > tokenisation: a dotted Java name indexes as **one** token, so search
 > `java.lang.OutOfMemoryError`, not `OutOfMemoryError`.
 
-Enabling this set adds about **12.9 KB** to the `tools/list` response every
+Enabling this set adds about **12.6 KB** to the `tools/list` response every
 session — measured with `pnpm run measure`, 13 793 bytes for 17 tools against
-26 669 for 22 — which is why it is a flag: a cluster whose logs are not in ECS
+26 669 for 22, so 12 876 bytes — which is why it is a flag: a cluster whose logs are not in ECS
 would pay for five tool schemas that can only return nothing.
 
 ### `ES_ESQL_TOOLS=true` — ES|QL query (read-only)

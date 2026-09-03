@@ -338,8 +338,13 @@ must parse the new shape; and the `test/outputScale.test.ts` ceilings shift,
 since the default answer gets smaller.
 
 `list_shards` is **not** changed. A shard belongs to a backing index physically,
-so the backing index is the right unit there. The data stream is named in the
-summary line only.
+so the backing index is the right unit there. It names no data stream at all:
+its summary line is a count (`N shards, M not STARTED`) and names no index
+either. Passing a data stream's logical name still works, because `_cat/shards`
+resolves it — measured on 9.1.0 — but every row comes back named by its backing
+index. (An earlier draft of this section claimed the data stream was "named in
+the summary line"; that was never true of this tool, and it reached `CLAUDE.md`
+before the review caught it.)
 
 The extra `getDataStream` call costs one round trip on every `list_indices`
 invocation, and answers with an empty list on a cluster that has no data
