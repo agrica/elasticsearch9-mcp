@@ -4,9 +4,9 @@ This file provides guidance to Claude Code (claude.ai/code) when working with co
 
 ## Project
 
-MCP (Model Context Protocol) server that exposes an Elasticsearch cluster as tools to MCP clients (Claude Desktop, Cursor). Published as `elasticsearch7-mcp`; also distributed via Smithery and Docker. Communicates over **stdio only** — never write to `stdout` outside the MCP protocol; diagnostics go to `console.error`.
+MCP (Model Context Protocol) server that exposes an Elasticsearch cluster as tools to MCP clients (Claude Desktop, Cursor). Published as `elasticsearch9-mcp`; also distributed via Smithery and Docker. Communicates over **stdio only** - never write to `stdout` outside the MCP protocol; diagnostics go to `console.error`.
 
-**This is a renamed fork of `@awesome-ai/elasticsearch-mcp`, retargeted at Elasticsearch 7.x.** See `docs/superpowers/specs/2026-08-24-elasticsearch-7x-compat-design.md` for the migration design and the verified facts behind it.
+**This is a renamed fork of `@awesome-ai/elasticsearch-mcp`, retargeted at Elasticsearch 9.x.** See `docs/superpowers/specs/2026-09-03-elasticsearch-9x-migration-design.md` for the migration design and the verified facts behind it. The earlier 7.x retargeting is recorded in `2026-08-24-elasticsearch-7x-compat-design.md`, kept because the guard below inverts its reasoning.
 
 ## Commands
 
@@ -14,16 +14,16 @@ MCP (Model Context Protocol) server that exposes an Elasticsearch cluster as too
 nvm use               # Node 24.19.0 (.nvmrc) — the active LTS, which @types/node tracks
 pnpm install          # pnpm ONLY — see the lockfile note below
 pnpm run build        # tsc + chmod +x dist/*.js
-pnpm test             # vitest run — 345 tests, mocked at the client connection layer
+pnpm test             # vitest run - 346 tests, mocked at the client connection layer
 pnpm run test:watch   # vitest in watch mode
 pnpm run typecheck    # tsc --strict over src, test and root files (vitest does NOT type-check)
 pnpm run watch        # tsc --watch
 
 # The image, as CI builds and checks it:
-docker build -t elasticsearch7-mcp:dev .
-printf '%s' "$HANDSHAKE" | docker run --rm -i -e ES_HOST=http://localhost:9200 elasticsearch7-mcp:dev
+docker build -t elasticsearch9-mcp:dev .
+printf '%s' "$HANDSHAKE" | docker run --rm -i -e ES_HOST=http://localhost:9200 elasticsearch9-mcp:dev
 
-# Runtime verification against a real 7.x cluster (read-only by default):
+# Runtime verification against a real 9.x cluster (read-only by default):
 ES_HOST=http://localhost:9200 ES_API_KEY=your-key pnpm run smoke
 
 # What one tool call costs the caller's context, at cluster scale:
@@ -37,12 +37,12 @@ ES_HOST=http://localhost:9200 ES_API_KEY=your-key pnpm run inspector
 There is no linter and no formatter. Three layers of checking, all run in CI:
 
 1. `pnpm run typecheck` — `tsc --strict`. Note the split: `pnpm run build` uses `tsconfig.json`, which covers only root files plus whatever `index.ts` reaches; `tsconfig.test.json` adds `test/**` and `src/**` explicitly. **vitest transpiles without type-checking**, so a test file's type errors are invisible until `typecheck` runs.
-2. `pnpm test` — vitest against `@elastic/elasticsearch-mock`, intercepting at the client's *connection* layer. That layer matters: the tests assert the request that actually goes on the wire, so they fail when the query DSL is not nested under `body` — a faked client object would accept it silently. Verified by mutation: removing the `body` nesting or reading `docsCount` instead of `docs.count` makes 6 tests fail.
+2. `pnpm test` — vitest against `@elastic/elasticsearch-mock`, intercepting at the client's *connection* layer. That layer matters: the tests assert the request that actually goes on the wire, so they fail when the query DSL does not reach the request body from the tool's top-level fields — a faked client object would accept anything. Verified by mutation: nesting the DSL under the 9.x `body` escape hatch, or reading `docsCount` instead of `docs.count`, makes tests fail.
 3. `pnpm run smoke` — the only check that talks to a real cluster; requires `pnpm run build` first, since it imports the built output.
 
 ## Release & publication
 
-Published to **GitHub Packages** (`npm.pkg.github.com`) as `@agrica/elasticsearch7-mcp`,
+Published to **GitHub Packages** (`npm.pkg.github.com`) as `@agrica/elasticsearch9-mcp`,
 not to npmjs.com. Two consequences that bite:
 
 - The scope **must** equal the repository owner (`agrica`), or the registry answers 403.
@@ -70,20 +70,19 @@ had before. Running the workflow manually (`workflow_dispatch`) rehearses everyt
 a dry run.
 
 To cut a release: bump `version` in `package.json` **and** the `McpServer` version in
-`src/server.ts` (currently `0.4.1` in both — the release guard fails if they diverge),
+`src/server.ts` (currently `0.5.0` in both - the release guard fails if they diverge),
 commit, then `git tag vx.y.z && git push origin vx.y.z`. `secrets.GITHUB_TOKEN` covers
 publication; no extra secret is needed.
 
-## Elasticsearch version: 7.x, deliberately
+## Elasticsearch version: 9.x, deliberately
 
-The client is pinned to `@elastic/elasticsearch` `^7.17.14`. **Do not "upgrade" it to 8.x or 9.x** — that silently breaks every 7.x cluster, and the failure looks like an unrelated connection error:
+The client is pinned to `@elastic/elasticsearch` `^9.5.1`. **Do not "downgrade" it to 7.x** - that breaks every 9.x deployment. This guard used to point the other way, so read it before acting on an older memory of this repo:
 
-- The 8.x client hardcodes `productCheck: 'Elasticsearch'` in `lib/client.js`, which requires the `x-elastic-product` response header that Elasticsearch only emits from 7.14 onward.
-- It also hardcodes `compatible-with=8` media types, which a 7.x server rejects.
-- Neither is exposed through `ClientOptions`; only monkey-patching the client's internals would bypass them.
-- The 7.17 client's product check instead validates the `tagline` and `version.build_flavor` fields of `GET /` for servers older than 7.14 — which is exactly why it works here.
+- The 9.x client's product check requires the `x-elastic-product` response header, which Elasticsearch emits only from 7.14 onward.
+- It negotiates `compatible-with=9` media types, which an older server rejects.
+- Requests take their body as **top-level fields** and responses come back **unwrapped**; the 7.x client did the opposite of both.
 
-A real 8.x upgrade means re-migrating every tool, not bumping a version number.
+Moving between the two means re-migrating every tool, not bumping a version number: the bump produced 110 type errors across 29 files. The last release built on the 7.17 client is the `v0.4.1` tag, which is where a 7.x cluster should be pointed.
 
 ## Architecture
 
@@ -124,11 +123,14 @@ ECS, behind `ES_ECS_TOOLS`. Four things about it are load-bearing:
   one - it would sweep whichever indices happen to match and answer confidently
   from the wrong data. The pattern is passed to `registerEcsTools` rather than
   taken as a tool argument, so the calling model cannot widen it.
-- **The field types are ECS 1.x, because 7.8 cannot express the others.**
-  `match_only_text` arrived in 7.14 and `wildcard` in 7.9, so a mapping pushed to
-  a 7.8 cluster necessarily predates ECS 1.12, where `error.message` and
-  `error.stack_trace` moved to those types. Two consequences are baked into the
-  code: `error.message` is `text` with no `keyword` sub-field, so `error_summary`
+- **The field types are ECS 1.x, and that is now a choice about the data.**
+  These tools never create the mapping - they query whatever the deployment
+  already indexed, and a cluster upgraded to 9.x routinely still holds ECS
+  1.x-typed logs, so the conservative typing is the one to code against. Under
+  the previous 7.8 target it was a hard constraint instead: `match_only_text`
+  arrived in 7.14 and `wildcard` in 7.9, so the cluster could not express ECS
+  1.12+ types at all. Two consequences are baked into the code either way:
+  `error.message` is `text` with no `keyword` sub-field, so `error_summary`
   groups on `error.type` and uses the `terms` agg's `missing` parameter to give
   untyped events their own reported bucket rather than dropping them; and
   `error.stack_trace` must **not** be aggregated even though ECS 1.x types it as
@@ -146,17 +148,19 @@ ECS, behind `ES_ECS_TOOLS`. Four things about it are load-bearing:
   (1m over 30 days is 43 200) and one fragment per bucket made the result outgrow
   the budget by the count of its own fragments.
 
-Measured cost of the set: `tools/list` goes from 13 176 bytes (17 tools) to
-25 416 (22), so the flag buys back **12.2 KB** per session for a deployment whose
+Measured cost of the set: `tools/list` goes from 13 473 bytes (17 tools) to
+25 823 (22), so the flag buys back **12.1 KB** per session for a deployment whose
 logs are not in ECS. Most of that is structural - twelve shared filters described
 once per tool - not prose. The set grew by 3 863 bytes when
 `trace_request` was added: 2 654 for the tool itself, and 1 209 for `env` and
 `requestId` joining the shared block — which is what a filter costs once five
 tools each describe it.
 
-`scripts/measure-output.mjs` does not cover this configuration, so the figure
-above was taken by hand from a `tools/list` with `ES_ECS_TOOLS` on. Worth adding
-there, since it is the one number the flag exists to justify.
+`scripts/measure-output.mjs` does not cover this configuration, so the two figures
+above were taken by hand: pipe the CI handshake into `node dist/index.js` with and
+without `ES_ECS_TOOLS`, and measure `JSON.stringify(result)` of the `tools/list`
+response. They were re-measured after the 9.x migration. Worth adding to the
+script, since it is the one number the flag exists to justify.
 
 `field_caps` and `analyze` live in the **data** set rather than the diagnostic
 one: `get_mappings` is already there and `field_caps` answers the same question
@@ -187,9 +191,9 @@ Worth knowing before anyone reaches for the MCP authorization specification: it 
 
 - **`isError: true` on every failure.** The specification separates protocol errors (JSON-RPC) from *tool execution* errors, which are results carrying `isError`. `toolError()` and `toolRefusal()` both set it; success omits it, since the protocol defaults it to false. A guardrail refusal counts as a failure — reporting it as a success would let a model conclude a delete had happened. `test/toolContract.test.ts` asserts the flag for all 33 tools; removing it from `toolResult.ts` fails 52 tests across ten files.
 - **Every tool carries `annotations` and a `title`, via `registerTool`.** `server.tool()` is deprecated in SDK 1.30 and cannot pass either. The hints are what a client reads to decide whether to ask the user first, so they are the client-side counterpart of the registration gating — not a replacement for it, since the specification tells clients to distrust annotations from an untrusted server. `idempotentHint` is claimed only where repeating the identical call really leaves the same state: `create_index` fails when the index exists, `delete_index` 404s once it is gone, and `bulk` without an id field creates new documents each time — all four are annotated `false`, and a test enforces that.
-- **Cancellation is bound to the client, not threaded through the tools.** See `src/cancellable.ts`. `withCancellation(esClient, extra.signal)` returns a Proxy whose requests abort when the client cancels; the register modules are the only place that applies it. The alternative — a trailing `signal` parameter on all 26 tool functions — would have changed every public signature that `src/server.ts` re-exports, to say one thing about the client rather than about the arguments.
+- **Cancellation is bound to the client, not threaded through the tools.** See `src/cancellable.ts`. `withCancellation(esClient, extra.signal)` returns a Proxy that merges `{ signal }` into each call's *options* argument — `TransportRequestOptions.signal` is supported in 9.x, where the 7.x client had only `.abort()` on the returned promise (which is why `src/abortable.ts` is gone). The register modules are the only place that applies it. The merge must not become a set: four tools pass `{ ignore: [404] }`, and replacing their options would turn "document not found" into an `Error:` fragment. `child` and `close` are excluded by name, since neither takes `(params, options)`. The alternative — a trailing `signal` parameter on all 43 tool functions — would have changed every public signature that `src/server.ts` re-exports, to say one thing about the client rather than about the arguments.
 - **Structured output on four tools, and only four.** `list_indices`, `list_shards`, `get_index_settings` and `get_mappings` declare an `outputSchema` (`src/register/outputSchemas.ts`) and return `structuredContent`. The pair is not optional: the SDK rejects a *successful* result that omits the payload once a schema is declared — `validateToolOutput` in `server/mcp.js`, which skips the check when `isError` is set, so the failure paths are exempt but the friendly not-found branches are not. `test/outputSchemas.test.ts` parses each tool's real payload with its declared schema, because a mismatch surfaces as a protocol error rather than a tool result. Four rather than twenty-six, because a schema is paid for in every session's `tools/list` and earns it only where a caller would otherwise parse prose: `search` hits are documents of arbitrary shape, `reindex` returns a task id, and a schema saying `object` costs bytes to say nothing.
-- **`src/processSafetyNet.ts` tolerates exactly one stray error.** Aborting a request makes the 7.x client emit a second `RequestAbortedError` outside any promise chain, from the `product-check` EventEmitter callback in `Transport.js`; unowned, it would end the process and take the whole stdio session with it. Only that error *name* passes; anything else is logged and exits non-zero. Do not widen this into a general handler.
+- **`src/processSafetyNet.ts` tolerates exactly one stray error, and no longer has a known case.** It was built for a 7.x artifact: aborting a request made that client emit a second `RequestAbortedError` outside any promise chain, from the `product-check` EventEmitter callback in `Transport.js`, and unowned it would end the process and take the whole stdio session with it. The 9.x product check is a response-header check, so that path is gone — running the whole suite logs the net's message **zero** times. It is kept because it costs nothing and the failure it prevents is losing a session; if you remove it, do so deliberately rather than because it looked unused. Only that error *name* passes; anything else is logged and exits non-zero. Do not widen this into a general handler.
 
 Two things the specification asks for that this server does not do:
 
@@ -213,20 +217,22 @@ Five rules the helper encodes, each because the alternative was worse:
 
 `list_indices` and `list_shards` put their *text* JSON behind `verbose` (default off — the structured payload is where a parser should look); `search` clamps `size` to `MAX_SEARCH_SIZE` (100) and reports the `from` to page with. `list_nodes` deliberately has no `verbose`: nodes number in the tens, so it was never the hazard, and adding a switch there would have been cargo-culting the fix.
 
-### The 7.x client API shape
+### The 9.x client API shape
 
-Two rules that differ from the 8.x client and that every tool follows:
+Three rules that differ from the 7.x client and that every tool follows:
 
-- **Requests nest the DSL under `body`** — `search({ index, body: { query, size, highlight } })`, `bulk({ refresh: true, body: operations })`, `indices.create({ index, body: { settings, mappings } })`, `reindex({ wait_for_completion: false, body: { source, dest, script } })`. In `estypes`, `SearchRequest` / `ReindexRequest` mirror this with their own `body?: { … }`.
-- **Responses are wrapped** — every call resolves to `{ body, statusCode, headers, warnings, meta }`, so it is always `result.body.hits`, `response.body.acknowledged`, `mappingResponse.body[index].mappings`. Forgetting `.body` usually still compiles when the response is untyped, then fails at runtime; pass the response type as the first generic (`esClient.search<estypes.SearchResponse<Record<string, any>>>(…)`) so `tsc` catches it.
+- **Requests are flat** — `search({ index, query, size, highlight })`, `bulk({ refresh: true, operations })`, `indices.create({ index, settings, mappings })`, `reindex({ wait_for_completion: false, source, dest, script })`. The `body` key still exists as a raw escape hatch whose every known field is typed `never`, so **never use it**: staying off it is what keeps `tsc` able to catch a mis-nested request. Where a request object is typed, derive it with `Omit<estypes.XRequest, "body" | "querystring">` rather than from `XRequest["body"]`, which now describes the escape hatch.
+- **Responses are unwrapped** — every call resolves to the payload itself, so it is `result.hits`, `response.acknowledged`, `mappingResponse[index].mappings`. The `{ body, statusCode, headers, warnings, meta }` envelope is available only with `{ meta: true }`, which nothing here needs.
+- **The generic is the document type, not the response type** — `esClient.search<Record<string, any>>(…)` resolves to `SearchResponse<Record<string, any>>`. This is the one part of the 7.x→9.x move that `tsc` cannot catch: `search<estypes.SearchResponse<…>>(…)` still compiles and types every `_source` as a search response. Re-read a generic call site rather than mechanically dropping its `.body`.
 
 ### Tests
 
-- `test/support/mockClient.ts` builds the mocked client. It pre-registers `GET /` with the real target cluster's 7.8.0 payload, because the 7.x client runs its product check there before the first request — that answer is what makes the client accept the fake cluster at all.
-- **`@elastic/elasticsearch-mock` is pinned to 1.x.** 1.x extends the 7.x client's `Connection`; 2.x extends `BaseConnection`, which only the 8.x client exports, and fails at `new Mock().getConnection()`.
+- `test/support/mockClient.ts` builds the mocked client. It pre-registers `GET /` with a 9.1.0 payload — not because the product check needs it (that reads the `x-elastic-product` header, which the mock sets on **every** response) but because `info()` is reachable through the tools and an unregistered route answers 404.
+- **`@elastic/elasticsearch-mock` is pinned to 2.x**, which is developed against the 9.0.0 client and extends `BaseConnection`. 1.x extended the 7.x client's `Connection`, which 9.x does not export. Its connection is promise-returning — `request(params, options)` — where the 7.x one took a callback, and it does **not** implement `close()`, which `BaseConnection` throws on; the recording subclass implements it as a no-op.
+- **`ResponseError` has two class identities under vitest, and the mock compares against the CommonJS one.** The mock turns a resolver's return value into an HTTP failure by testing `payload instanceof ResponseError` against the class it `require`d itself. The 9.x client ships both ESM and CommonJS entry points, which vitest loads as separate module instances, so an error built from the ESM `import` fails that test and **the mock serialises it as a 200 response body** — every failure-path test would then hand a success to a tool and assert it failed. `mockClient.ts` takes `errors` through `createRequire` for exactly this reason. Do not "tidy" that into a normal import.
 - That package declares an ESM `export default` in its `.d.ts` while `index.js` is CommonJS, so **no import form is constructable** for TypeScript. The helper declares the surface it uses and casts once — don't "fix" that by re-importing it elsewhere.
-- Route patterns go through `find-my-way`, where `*` is a catch-all: registering `/_cat/indices/*` also swallows `/_cat/indices/log-*`. Assert on the captured request's `path` instead of registering two competing routes.
-- **Provoke failures with `failEveryRoute(mock)`, not by leaving routes unregistered.** The mock answers an unknown route with 404, and `getIndexTemplate` tolerates 404 on purpose — so an unregistered route makes it look successful. `failEveryRoute` returns a 500 for every path while leaving the product check's `GET /` intact.
+- Route patterns go through `find-my-way` 9, which **refuses a wildcard that is not the last character of a route** — `/logs-app-*/_search` cannot be registered. Use a prefix wildcard (`/logs-app-*`): it routes the same requests, the HTTP method still separates `_search` from `_mapping`, and a static route keeps precedence over it. `*` is also a catch-all, so `/_cat/indices/*` swallows `/_cat/indices/log-*`; assert on the captured request's `path` rather than registering two competing routes.
+- **Provoke failures with `failEveryRoute(mock)`, not by leaving routes unregistered.** The mock answers an unknown route with 404, and `getIndexTemplate` tolerates 404 on purpose — so an unregistered route makes it look successful. `failEveryRoute` returns a 500 for every path while leaving `GET /` intact.
 - **Use `firstRequest(captured)`** rather than `captured.requests[0]`: `noUncheckedIndexedAccess` rejects the raw index, and the helper fails with a message that says the tool sent no request.
 - **Tests must not depend on the host.** `test/server.test.ts` points at `http://127.0.0.1:1`, which cannot be bound, so the connection is refused identically everywhere. `localhost:9200` would be wrong precisely because it is this project's documented dev endpoint — a developer running Elasticsearch locally would break the failure-path assertions.
 - `test/server.test.ts` is the upgrade guard for `src/server.ts`, which the tool tests bypass. It drives a real MCP session over `InMemoryTransport` and asserts the tool list, that every tool has a description and an object input schema, and that an arbitrary query DSL survives zod validation. That last one is what catches a zod major bump silently tightening a schema. No cluster is contacted.
@@ -242,7 +248,7 @@ What each description must carry, because a caller cannot infer it and gets it w
 - `create_mapping` — it **creates the index** when absent, and cannot change an existing field's type.
 - `bulk` — the index is **refreshed**, so documents are searchable at once, and per-document failures do not fail the call.
 - `create_index` — it **fails** when the index exists.
-- the template tools — they are the **composable** (7.8+) API, and apply only to indices created afterwards.
+- the template tools — they are the **composable** `_index_template` API, and apply only to indices created afterwards.
 
 Do not restate what the tool name already says, and do not prefix a field description with "Optional" — the schema already carries that. `test/server.test.ts` guards the two claims most easily lost.
 
@@ -280,7 +286,7 @@ Keep the zod parameter order and the tool function's positional parameter order 
 
 ### Configuration
 
-`ES_HOST` (comma-separated for multiple nodes → `nodes[]` for failover/load balancing), `ES_API_KEY`, `ES_USERNAME`/`ES_PASSWORD`, `ES_CA_CERT` (→ `ssl.ca`; the 7.x client calls this option `ssl`, not `tls`). Each has an un-prefixed legacy fallback (`HOST`, `API_KEY`, `USERNAME`, …) kept for backward compatibility. Auth precedence: API key wins; basic auth applies only when *both* username and password are non-empty.
+`ES_HOST` (comma-separated for multiple nodes → `nodes[]` for failover/load balancing), `ES_API_KEY`, `ES_USERNAME`/`ES_PASSWORD`, `ES_CA_CERT` (→ `tls.ca`; **`tls`, not `ssl`** — the 9.x client has both names but `ssl` sits on `NodeOptions`, per node, so assigning it client-wide compiles against nothing and leaves the certificate unused; the 7.x client called the client-wide one `ssl`). Each has an un-prefixed legacy fallback (`HOST`, `API_KEY`, `USERNAME`, …) kept for backward compatibility. Auth precedence: API key wins; basic auth applies only when *both* username and password are non-empty.
 
 `ES_REQUEST_TIMEOUT`, `ES_MAX_RETRIES` and `ES_MAX_RESULT_BYTES` are numeric. A malformed value is reported to stderr and ignored rather than fatal: refusing to start because `ES_MAX_RETRIES=three` would take the session down over a setting with a sane fallback. `loadConfigFromEnv()` returns `ElasticsearchConfigInput`, not the validated type, precisely so an unset number can come back `undefined` and let zod's `.default()` stay the single place each default is written.
 
@@ -292,7 +298,7 @@ Keep the zod parameter order and the tool function's positional parameter order 
 `src/auth/clientSource.ts` attaches it. Design record:
 `docs/superpowers/specs/2026-08-24-oauth2-client-credentials-design.md`.
 
-- **The injection point is `base.child({ auth: { bearer } })`, memoised per token.** The 7.x `child()` shares the parent's connection pool *and* copies the product-check symbol (`index.js:260-288`), so a rotation opens no socket and repeats no `GET /` — verified, and `test/clientSource.test.ts` asserts it. The child's header beats the shared connection's own (`Transport.js:390`, then `Connection.js:261`), so a bearer child works even over a parent carrying an API key. Do not "simplify" this into rebuilding the client, and do not try to inject the header per request through a Proxy: the token is only available asynchronously while the client's methods return an abortable promise synchronously, so cancellation would have to be faked.
+- **The injection point is `base.child({ headers: { authorization: "Bearer <token>" } })`, memoised per token — and it must be the header, not `auth`.** `child()` merges its options over the parent's and then calls `prepareHeaders(options.headers, options.auth)`, which assigns `authorization` **only if one is not already present** (`BaseConnection.js:188`). A parent carrying `auth: { apiKey }` has already put its own `authorization` into the inherited options, so `child({ auth: { bearer } })` is *silently ignored* and the request goes out as the API key — the wrong identity, which is the failure this module exists to prevent. Verified, and `test/clientSource.test.ts` asserts it. The child shares the parent's connection pool, so a rotation opens no socket. Do not "simplify" this into rebuilding the client, and do not inject per request through a Proxy: the token is only available asynchronously while the client's methods are called synchronously.
 - **Precedence is OAuth2, then API key, then basic — and when OAuth2 wins the base client is given *no* `auth` at all.** That is a safety property, not tidiness: if the bearer path breaks, the request must fail with a 401 rather than quietly succeeding as whatever identity `ES_API_KEY` names. Startup logs which factor is in force and which were ignored, because silent precedence is how the wrong identity ships.
 - **A partial OAuth2 block is fatal at startup.** The loader builds the block as soon as *any* `ES_OAUTH_*` variable is set, so a forgotten one is a zod error rather than a silent fallback. This is deliberately the opposite of how a malformed `ES_MAX_RETRIES` is treated: that has a safe default, a substituted identity has not.
 - **`ES_OAUTH_TOKEN_URL` must be `https://`**, loopback excepted, and there is no override flag. The exposure is the client secret in the clear, not SSRF — the URL comes from the operator.
@@ -301,7 +307,7 @@ Keep the zod parameter order and the tool function's positional parameter order 
 - **`clientRunner` is where an acquisition failure is caught.** Handlers run *outside* the tool's own error handling, so a rejected token request would otherwise reach the SDK as a JSON-RPC error instead of an `isError` result. `toolError` separately enriches a 401/403 with the `error` and `scope` of its `WWW-Authenticate` header — two named fields, never the header set — which is what stands in for the retry this server does not do: a retry cannot conjure a missing scope, a message can name it.
 - **No un-prefixed fallback**, for the `USERNAME` reason below with worse consequences.
 
-`ES_INSTANCE_LABEL` is free text and purely cosmetic — it becomes `serverInfo.title` (`Elasticsearch 7.x — production`) and is echoed to stderr at startup. It exists because a real `mcpServers` block usually declares this server once per cluster, and without it a client shows two identically named servers. It has no effect on behaviour: do not make anything depend on it, in particular not the destructive gate, which is `ES_ALLOW_DESTRUCTIVE` and nothing else.
+`ES_INSTANCE_LABEL` is free text and purely cosmetic — it becomes `serverInfo.title` (`Elasticsearch 9.x — production`) and is echoed to stderr at startup. It exists because a real `mcpServers` block usually declares this server once per cluster, and without it a client shows two identically named servers. It has no effect on behaviour: do not make anything depend on it, in particular not the destructive gate, which is `ES_ALLOW_DESTRUCTIVE` and nothing else.
 
 `ES_ADMIN_TOOLS`, `ES_ALLOW_DESTRUCTIVE` and `ES_ECS_TOOLS` accept `true` or `1` (case-insensitive, trimmed); anything else, unset included, is off. They deliberately have **no un-prefixed fallback** — an ambient `ADMIN_TOOLS` deciding whether deletes are reachable is exactly the `USERNAME` hazard below, with worse consequences.
 
@@ -321,7 +327,7 @@ Config is validated lazily: `ConfigSchema.parse()` runs inside `createClientOpti
 - `reindex` uses `wait_for_completion: false` and returns a task ID for `GET _tasks/<id>`.
 - **`delete_by_query` does the same, and this is a correctness fix rather than a preference.** Run synchronously it blocked until Elasticsearch finished; past the request timeout it reported `Error: Request timed out` while the cluster carried on deleting — telling the model a destructive operation had failed while it was succeeding, and inviting a retry against a moving target. It returns a task id; the deleted count now lives in the task document, so `get_task` is where it is read. **Surface change:** the result no longer carries a count.
 - `bulk` caps `documents` at `MAX_BULK_DOCUMENTS` (1000) and takes `refresh`, defaulting true. Always-refreshing is right for the small interactive import a model makes — it can verify its own work — and wrong for a bulk load, where forcing a refresh per batch is the expensive part.
-- `create_mapping` creates the index if it doesn't exist, otherwise calls `putMapping`, and always echoes the resulting mapping back. It relies on the 7.x client casting `HEAD` responses to a boolean — `indices.exists<boolean>()` returns `body: false` on 404 instead of throwing. Keep the explicit `<boolean>` generic: without it the response type is `Record<string, any>`, which is always truthy.
+- `create_mapping` creates the index if it doesn't exist, otherwise calls `putMapping`, and always echoes the resulting mapping back. `IndicesExistsResponse` is declared as `boolean`, so `indices.exists()` returns `false` on a 404 instead of throwing — the explicit `<boolean>` generic the 7.x client needed is gone, and adding one back is now a compile error. `putMapping` takes the mapping's own fields spread alongside `index`, not nested.
 - `get_mappings` answers with a **flattened field listing** — one `path: type` line per leaf field, dotted, nested and multi-fields included — and the raw mapping as trimmable detail. **Surface change**, and the reason is the same as everywhere else: it used to return the whole mapping pretty-printed and nothing else, unbudgeted, which is around 80 KB on a thousand-field logging index. It was the one unbounded tool in the default set that the first output-budget pass missed, because it had never been measured.
 - `get_index_template` passes `{ ignore: [404] }`, so a missing named template yields the "No template found" message instead of an `Error:` fragment. Elasticsearch answers 404 there, not an empty list — without the option that friendly message was unreachable code.
 - `list_indices` passes `pattern` straight to `cat.indices`, so it is an ES **wildcard** (`log-*`), defaulting to `*` — the tool description used to claim regex support, and `test/server.test.ts` now fails if that claim comes back. It requests `bytes: "b"` and reads the dotted keys `docs.count` / `store.size`: the camelCase aliases in `estypes` are type-level only and `undefined` at runtime.

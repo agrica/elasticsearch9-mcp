@@ -1,4 +1,4 @@
-import { Client, estypes } from "@elastic/elasticsearch";
+import { Client } from "@elastic/elasticsearch";
 import { textFragment, toolError, type ToolResult } from "../toolResult.js";
 import { budgeted } from "../outputBudget.js";
 
@@ -12,11 +12,9 @@ export async function getIndexSettings(
   index: string
 ): Promise<ToolResult> {
   try {
-    const response = await esClient.indices.getSettings<
-      estypes.IndicesGetSettingsResponse
-    >({ index });
+    const response = await esClient.indices.getSettings({ index });
 
-    const settings = response.body[index]?.settings;
+    const settings = response[index]?.settings;
 
     if (!settings) {
       return budgeted({
@@ -60,11 +58,11 @@ export async function getClusterSettings(
   esClient: Client
 ): Promise<ToolResult> {
   try {
-    const response = await esClient.cluster.getSettings<
-      estypes.ClusterGetSettingsResponse
-    >({ flat_settings: true });
+    const response = await esClient.cluster.getSettings({
+      flat_settings: true,
+    });
 
-    const { persistent, transient } = response.body;
+    const { persistent, transient } = response;
     const isEmpty = (value: unknown) =>
       !value || Object.keys(value as Record<string, unknown>).length === 0;
 
@@ -94,8 +92,7 @@ export async function getClusterSettings(
 /** Cluster name, Elasticsearch version and build flavour. */
 export async function getClusterInfo(esClient: Client): Promise<ToolResult> {
   try {
-    const response = await esClient.info<estypes.InfoResponse>();
-    const info = response.body;
+    const info = await esClient.info();
 
     return {
       content: [

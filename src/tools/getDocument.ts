@@ -1,4 +1,4 @@
-import { Client, estypes } from "@elastic/elasticsearch";
+import { Client } from "@elastic/elasticsearch";
 import { textFragment, toolError, type ToolResult } from "../toolResult.js";
 
 export async function getDocument(
@@ -9,11 +9,12 @@ export async function getDocument(
   try {
     // A missing document is an answer, not a failure: 404 is tolerated so the
     // caller reads "not found" instead of an `Error:` fragment.
-    const response = await esClient.get<
-      estypes.GetGetResult<Record<string, unknown>>
-    >({ index, id }, { ignore: [404] });
-
-    const document = response.body;
+    // The generic is the document type: `get<TDocument>` resolves to
+    // `GetGetResult<TDocument>`, so the response *is* the document envelope.
+    const document = await esClient.get<Record<string, unknown>>(
+      { index, id },
+      { ignore: [404] }
+    );
 
     if (!document.found) {
       return {

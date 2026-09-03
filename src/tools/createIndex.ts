@@ -8,29 +8,18 @@ export async function createIndex(
   mappings?: estypes.MappingTypeMapping
 ): Promise<ToolResult> {
   try {
-    const body: NonNullable<estypes.IndicesCreateRequest["body"]> = {};
-
-    if (settings) {
-      body.settings = settings;
-    }
-
-    if (mappings) {
-      body.mappings = mappings;
-    }
-
-    const response = await esClient.indices.create<
-      estypes.IndicesCreateResponse
-    >({
+    const response = await esClient.indices.create({
       index,
-      body,
+      ...(settings ? { settings } : {}),
+      ...(mappings ? { mappings } : {}),
     });
 
-    if (response.body.acknowledged) {
+    if (response.acknowledged) {
       return {
         content: [
           textFragment(
             `Index "${index}" created successfully!\nShards: ${
-              response.body.shards_acknowledged
+              response.shards_acknowledged
                 ? "acknowledged"
                 : "awaiting acknowledgement"
             }`

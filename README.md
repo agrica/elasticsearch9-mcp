@@ -1,13 +1,15 @@
-# Elasticsearch 7.x MCP Server
+# Elasticsearch 9.x MCP Server
 [![M8ven Live Monitored](https://m8ven.ai/badge/mcp/agrica-elasticsearch7-mcp-1yus5i)](https://m8ven.ai/mcp/agrica-elasticsearch7-mcp-1yus5i)
 
 MCP Server for connecting to your Elasticsearch cluster directly from any MCP Client (like Claude Desktop, Cursor).
 
 > [!IMPORTANT]
-> **This fork targets Elasticsearch 7.x only.** It pins the `@elastic/elasticsearch` 7.17 client,
-> whose product check accepts servers older than 7.14. For an Elasticsearch 8.x cluster, use the
-> upstream project [@awesome-ai/elasticsearch-mcp](https://www.npmjs.com/package/@awesome-ai/elasticsearch-mcp),
-> which this fork is derived from — the 8.x client cannot talk to a 7.x server, and vice versa.
+> **This fork targets Elasticsearch 9.x only.** It pins the `@elastic/elasticsearch` 9.x
+> client, whose product check requires the `x-elastic-product` response header and which
+> negotiates `compatible-with=9` media types. Neither is satisfied by a 7.x server, so this
+> build cannot talk to one. For a 7.x cluster use the `v0.4.1` tag of this repository, which
+> is the last release built on the 7.17 client. The project is derived from
+> [@awesome-ai/elasticsearch-mcp](https://www.npmjs.com/package/@awesome-ai/elasticsearch-mcp).
 
 This server connects agents to your Elasticsearch data using the Model Context Protocol. It allows you to interact with your Elasticsearch indices through natural language conversations.
 
@@ -115,10 +117,16 @@ wrong data.
 > complete even when the timeline is capped by `limit`.
 
 > [!NOTE]
-> **These target ECS 1.x field types, because that is what Elasticsearch 7.8 can
-> express.** `match_only_text` arrived in 7.14 and `wildcard` in 7.9, so a mapping
-> pushed to a 7.8 cluster necessarily predates ECS 1.12, where `error.message` and
-> `error.stack_trace` moved to those types.
+> **These target ECS 1.x field types.** That is a choice about the data, not about
+> the cluster: these tools never create the mapping, they query whatever was already
+> indexed, and a cluster upgraded to 9.x routinely still holds ECS 1.x-typed logs. So
+> the conservative typing is the one they are built against.
+>
+> Under the previous 7.8 target this was a hard constraint rather than a choice —
+> `match_only_text` arrived in 7.14 and `wildcard` in 7.9, so the cluster could not
+> express ECS 1.12+ types at all. A 9.x cluster can, so a deployment whose logs are
+> ECS 1.12+ could support a cheaper `error_summary`; supporting both shapes is not
+> implemented.
 >
 > The consequence is visible in the tools: `error.message` is `text` with no
 > `keyword` sub-field, so errors **cannot** be grouped by message — `error_summary`
@@ -141,7 +149,7 @@ pay for four tool schemas that can only return nothing.
 
 ### Prerequisites
 
-* An Elasticsearch 7.x instance (tested against 7.8; the 7.17 client supports 6.8 through 7.x)
+* An Elasticsearch 9.x instance (the 9.x client supports 8.x and 9.x servers)
 * Elasticsearch credentials — an API key, or a username and password
 * An MCP client: Claude Code, Claude Desktop, Codex, Cursor, or anything else that speaks MCP over stdio
 
@@ -175,11 +183,11 @@ declared — see [Configuration Options](#configuration-options).
 <summary><strong>Claude Code</strong> — <code>claude mcp add</code></summary>
 
 ```bash
-claude mcp add elasticsearch7 \
+claude mcp add elasticsearch9 \
   --env ES_HOST=https://your-cluster:9200 \
   --env ES_API_KEY=your-api-key \
   --env ES_ADMIN_TOOLS=true \
-  -- npx -y @agrica/elasticsearch7-mcp
+  -- npx -y @agrica/elasticsearch9-mcp
 ```
 
 Then `/mcp` in a session lists the server and its tools.
@@ -209,9 +217,9 @@ it, or find it at `%APPDATA%\Claude\` on Windows and
 ```json
 {
   "mcpServers": {
-    "elasticsearch7": {
+    "elasticsearch9": {
       "command": "npx",
-      "args": ["-y", "@agrica/elasticsearch7-mcp"],
+      "args": ["-y", "@agrica/elasticsearch9-mcp"],
       "env": {
         "ES_HOST": "https://your-cluster:9200",
         "ES_API_KEY": "your-api-key",
@@ -230,10 +238,10 @@ Restart Claude Desktop afterwards; it only reads that file at startup.
 <summary><strong>Codex</strong> — <code>codex mcp add</code> or <code>config.toml</code></summary>
 
 ```bash
-codex mcp add elasticsearch7 \
+codex mcp add elasticsearch9 \
   --env ES_HOST=https://your-cluster:9200 \
   --env ES_API_KEY=your-api-key \
-  -- npx -y @agrica/elasticsearch7-mcp
+  -- npx -y @agrica/elasticsearch9-mcp
 ```
 
 Or write it into `~/.codex/config.toml` by hand. Note that Codex spells the
@@ -241,11 +249,11 @@ table `mcp_servers` with an underscore, and that the environment goes in its own
 sub-table rather than inline:
 
 ```toml
-[mcp_servers.elasticsearch7]
+[mcp_servers.elasticsearch9]
 command = "npx"
-args = ["-y", "@agrica/elasticsearch7-mcp"]
+args = ["-y", "@agrica/elasticsearch9-mcp"]
 
-[mcp_servers.elasticsearch7.env]
+[mcp_servers.elasticsearch9.env]
 ES_HOST = "https://your-cluster:9200"
 ES_API_KEY = "your-api-key"
 ES_ADMIN_TOOLS = "true"
@@ -260,7 +268,7 @@ ES_ADMIN_TOOLS = "true"
 
 The server is a plain stdio MCP server, so anything on the
 [MCP client list](https://modelcontextprotocol.io/clients) works. It needs three
-things: the command `npx`, the arguments `-y @agrica/elasticsearch7-mcp`, and the
+things: the command `npx`, the arguments `-y @agrica/elasticsearch9-mcp`, and the
 `ES_*` variables in its environment. It never listens on a port, and writes
 nothing but MCP protocol to stdout — diagnostics go to stderr.
 
@@ -313,11 +321,13 @@ sends it as `Authorization: Bearer …` on every request. It takes precedence ov
 those are still set — so you can see which identity is really talking to the
 cluster.
 
-**What it is for.** An Elasticsearch 7.x cluster cannot validate a third-party
-OAuth2 token itself: the JWT realm arrived in 8.2, and the 7.x OIDC realm needs a
-platinum licence and a browser. So this is for a cluster reached through a
-**gateway that validates the token** and forwards the request. Point `ES_HOST` at
-the gateway.
+**What it is for.** A cluster reached through a **gateway that validates the token**
+and forwards the request. Point `ES_HOST` at the gateway.
+
+Note that on 9.x this is no longer the only option, as it was under the 7.x target:
+Elasticsearch has had a JWT realm since 8.2, so a 9.x cluster can be configured to
+validate a third-party token itself. `ES_OAUTH_*` remains the answer when that
+configuration is not yours to make, or when a gateway already terminates the token.
 
 **Keep the secret out of the config file.** A project `.mcp.json` is checked into
 version control, so reference the secret instead of pasting it:
@@ -327,7 +337,7 @@ version control, so reference the secret instead of pasting it:
   "mcpServers": {
     "elasticsearch": {
       "command": "npx",
-      "args": ["-y", "@agrica/elasticsearch7-mcp"],
+      "args": ["-y", "@agrica/elasticsearch9-mcp"],
       "env": {
         "ES_HOST": "https://es-gateway.internal",
         "ES_OAUTH_TOKEN_URL": "https://idp.internal/realms/data/protocol/openid-connect/token",
@@ -388,7 +398,7 @@ reaches:
   "mcpServers": {
     "es7-prod": {
       "command": "npx",
-      "args": ["-y", "@agrica/elasticsearch7-mcp"],
+      "args": ["-y", "@agrica/elasticsearch9-mcp"],
       "env": {
         "ES_HOST": "https://es-prod:9200",
         "ES_API_KEY": "prod-key",
@@ -398,7 +408,7 @@ reaches:
     },
     "es7-staging": {
       "command": "npx",
-      "args": ["-y", "@agrica/elasticsearch7-mcp"],
+      "args": ["-y", "@agrica/elasticsearch9-mcp"],
       "env": {
         "ES_HOST": "https://es-staging:9200",
         "ES_API_KEY": "staging-key",
@@ -426,11 +436,11 @@ You can configure multiple Elasticsearch nodes for high availability and load ba
 ```json
 {
   "mcpServers": {
-    "elasticsearch7-mcp": {
+    "elasticsearch9-mcp": {
       "command": "npx",
       "args": [
         "-y",
-        "@agrica/elasticsearch7-mcp"
+        "@agrica/elasticsearch9-mcp"
       ],
       "env": {
         "ES_HOST": "https://es-node1:9200,https://es-node2:9200,https://es-node3:9200",
@@ -449,7 +459,7 @@ Each release publishes a multi-arch image (`linux/amd64`, `linux/arm64`) to the
 GitHub Container Registry:
 
 ```bash
-docker pull ghcr.io/agrica/elasticsearch7-mcp:latest
+docker pull ghcr.io/agrica/elasticsearch9-mcp:latest
 ```
 
 The server speaks stdio, so the container needs an interactive stdin and no
@@ -458,13 +468,13 @@ published port. In an MCP client:
 ```json
 {
   "mcpServers": {
-    "elasticsearch7-mcp": {
+    "elasticsearch9-mcp": {
       "command": "docker",
       "args": [
         "run", "--rm", "-i",
         "-e", "ES_HOST",
         "-e", "ES_API_KEY",
-        "ghcr.io/agrica/elasticsearch7-mcp:latest"
+        "ghcr.io/agrica/elasticsearch9-mcp:latest"
       ],
       "env": {
         "ES_HOST": "your-elasticsearch-host",
@@ -540,11 +550,11 @@ client owns its stdin and stdout.
 | `Error: … error="insufficient_scope", and asks for scope "…"` | The gateway wants a scope the token does not carry. Add it to `ES_OAUTH_SCOPE`. |
 | The client connects, but a diagnostic or delete tool is missing | That set is gated. Set `ES_ADMIN_TOOLS=true` or `ES_ALLOW_DESTRUCTIVE=true` and restart the client. |
 | `Server error: ... ES_ECS_INDEX_PATTERN is required` | `ES_ECS_TOOLS` is on with no pattern. There is deliberately no default — set it to the pattern holding your ECS logs. |
-| Every tool times out, and `ES_HOST` carries a path prefix such as `https://host/es/` | The client asks for the cluster root at the prefix **without** a trailing slash — `GET /es` — for its product check. A reverse proxy that only maps `/es/` answers that with a redirect, which the 7.x client does not follow. Map the prefix with and without the slash. |
+| Every tool times out, and `ES_HOST` carries a path prefix such as `https://host/es/` | A reverse proxy that maps only some request paths under the prefix will time out on the rest. Map the whole prefix through to the cluster, and check the proxy's own logs for the paths it rejected. |
 | `search_logs` returns nothing, with no error | A keyword filter did not match the indexed spelling. `service.name`, `log.level` and the rest are exact and case-sensitive; run `top_values` on the field to see the real values. |
 | `top_values` refuses a field as "analysed text" | Aggregations need a keyword. Try `<field>.keyword`, or ask `field_caps` which fields the pattern reports as aggregatable. |
 | `Refusing to act on the pattern "logs-*"` | Working as intended: destructive tools take one concrete index name, never a pattern, even with the flag on. |
-| A connection error mentioning the product check | The cluster is 8.x, or unreachable. This build talks to 7.x only. |
+| A connection error mentioning the product check | The cluster is 7.x, or unreachable. The 9.x client requires the `x-elastic-product` response header, which a 7.x server does not send. This build talks to 8.x and 9.x only. |
 
 Found a bug or want a tool that is missing? Open an issue on the GitHub
 repository. To work on the code, start from

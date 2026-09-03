@@ -2,10 +2,11 @@ import { describe, expect, it } from "vitest";
 import { isLateAbortArtifact } from "../src/processSafetyNet.js";
 
 /**
- * The net has to be narrow. It exists for one known artifact of the 7.x
- * client — a cancelled request reporting itself a second time outside any
- * promise chain — and everything else must still be fatal, or a future bug
- * becomes silence.
+ * The net has to be narrow. It was built for one artifact of the 7.x client - a
+ * cancelled request reporting itself a second time outside any promise chain -
+ * which the 9.x client no longer produces. What these tests hold is the
+ * narrowness rather than the artifact: everything but that one error name must
+ * still be fatal, or a future bug becomes silence.
  */
 describe("isLateAbortArtifact", () => {
   it("recognises the client's abort error by name", () => {

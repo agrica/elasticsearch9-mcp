@@ -59,29 +59,27 @@ export async function errorSummary(
   const size = Math.min(Math.max(filters.groups ?? DEFAULT_ERROR_GROUPS, 1), MAX_ERROR_GROUPS);
 
   try {
-    const response = await esClient.search<estypes.SearchResponse<Record<string, unknown>>>({
+    const response = await esClient.search<Record<string, unknown>>({
       index: indexPattern,
-      body: {
-        query: built.query,
-        size: 0,
-        aggs: {
-          error_types: {
-            terms: { field: KEYWORD_FIELDS.errorType, size, missing: NO_TYPE },
-            aggs: {
-              first: { min: { field: TIMESTAMP } },
-              last: { max: { field: TIMESTAMP } },
-              services: {
-                terms: { field: KEYWORD_FIELDS.service, size: SERVICES_PER_GROUP },
-              },
-              // One document per group, and only the fields the sample line
-              // prints: a top_hits with the whole `_source` is how an
-              // aggregation result grows to the size of a search result.
-              sample: {
-                top_hits: {
-                  size: 1,
-                  _source: [TEXT_FIELDS.message, TEXT_FIELDS.errorMessage],
-                  sort: [{ [TIMESTAMP]: { order: "desc" } }],
-                },
+      query: built.query,
+      size: 0,
+      aggs: {
+        error_types: {
+          terms: { field: KEYWORD_FIELDS.errorType, size, missing: NO_TYPE },
+          aggs: {
+            first: { min: { field: TIMESTAMP } },
+            last: { max: { field: TIMESTAMP } },
+            services: {
+              terms: { field: KEYWORD_FIELDS.service, size: SERVICES_PER_GROUP },
+            },
+            // One document per group, and only the fields the sample line
+            // prints: a top_hits with the whole `_source` is how an
+            // aggregation result grows to the size of a search result.
+            sample: {
+              top_hits: {
+                size: 1,
+                _source: [TEXT_FIELDS.message, TEXT_FIELDS.errorMessage],
+                sort: [{ [TIMESTAMP]: { order: "desc" } }],
               },
             },
           },
@@ -89,13 +87,13 @@ export async function errorSummary(
       },
     });
 
-    const aggregation = response.body.aggregations?.["error_types"] as
+    const aggregation = response.aggregations?.["error_types"] as
       | { buckets?: Group[]; sum_other_doc_count?: number }
       | undefined;
     const groups = aggregation?.buckets ?? [];
     const others = aggregation?.sum_other_doc_count ?? 0;
 
-    const matched = response.body.hits.total;
+    const matched = response.hits.total;
     const total = typeof matched === "number" ? matched : matched?.value ?? 0;
 
     let headline =

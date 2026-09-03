@@ -1,17 +1,20 @@
 import { describe, expect, it } from "vitest";
 import { withCancellation } from "../src/cancellable.js";
+import { getDocument } from "../src/tools/getDocument.js";
 import { listIndices } from "../src/tools/listIndices.js";
-import { capture, createMockedClient, textOf } from "./support/mockClient.js";
+import { capture, createMockedClient, firstRequest, textOf } from "./support/mockClient.js";
 
 /**
  * Cancellation exists so that a client which stops listening also stops the
- * work. The MCP SDK aborts the handler's signal on `notifications/cancelled`;
- * the 7.x Elasticsearch client has no `signal` option, so the only lever is
- * `.abort()` on the request it returns.
+ * work. The MCP SDK aborts the handler's signal on `notifications/cancelled`,
+ * and the 9.x client takes an `AbortSignal` in its per-request options — so the
+ * Proxy's job is to put one there on every call.
  *
- * The risk with wrapping the client in a Proxy is that it works at the top
- * level and silently does nothing one namespace down — where most of the API
- * lives. These tests exercise both.
+ * Two risks are worth a test each. A Proxy can work at the top level and
+ * silently do nothing one namespace down, where most of the API lives. And
+ * injecting an options argument can silently *replace* the one a tool passed,
+ * which is how a cancellation wrapper ends up changing what a missing document
+ * means.
  */
 describe("withCancellation", () => {
   it("aborts a namespaced call, which is where most of the API lives", async () => {
@@ -65,14 +68,39 @@ describe("withCancellation", () => {
     expect(text).not.toContain("Error:");
   });
 
-  it("passes through a method whose result cannot be aborted", async () => {
-    // close() returns a plain promise. Wrapping it as though it were a request
-    // would throw on the missing abort().
+  it("passes through a method that is not a request", async () => {
+    // close() takes no arguments. It is named in NOT_A_REQUEST rather than
+    // being handed an options object JavaScript would quietly discard.
     const { client } = createMockedClient();
     const controller = new AbortController();
 
     await expect(
       withCancellation(client, controller.signal).close()
     ).resolves.not.toThrow();
+  });
+
+  it("keeps the options a tool passed, instead of replacing them", async () => {
+    // get_document tolerates 404 through `{ ignore: [404] }`, so a missing
+    // document is an answer rather than an `Error:` fragment. Setting the
+    // options object here instead of merging into it would drop that — the
+    // wrapper would change what "not found" means, and nothing else would say
+    // so.
+    const { client, mock } = createMockedClient();
+    const captured = capture(
+      mock,
+      { method: "GET", path: "/logs/_doc/missing" },
+      { _index: "logs", _id: "missing", found: false }
+    );
+    const controller = new AbortController();
+
+    const result = await getDocument(
+      withCancellation(client, controller.signal),
+      "logs",
+      "missing"
+    );
+
+    expect(firstRequest(captured).path).toBe("/logs/_doc/missing");
+    expect(textOf(result)).toContain("not found");
+    expect(result.isError).toBeUndefined();
   });
 });

@@ -30,15 +30,15 @@ export async function fieldCaps(
   fields?: string
 ): Promise<ToolResult> {
   try {
-    const response = await esClient.fieldCaps<estypes.FieldCapsResponse>({
+    const response = await esClient.fieldCaps({
       index,
       // The API requires the parameter, and a wildcard is what "everything"
       // means here.
       fields: fields && fields.trim().length > 0 ? fields : "*",
     });
 
-    const resolved = asList(response.body.indices);
-    const entries = Object.entries(response.body.fields ?? {})
+    const resolved = asList(response.indices);
+    const entries = Object.entries(response.fields ?? {})
       // `_id`, `_index`, `_seq_no` and the rest are on every field list and are
       // never the question, so they are dropped rather than paid for on every
       // call. The API labels them, so this is not a name-matching heuristic.

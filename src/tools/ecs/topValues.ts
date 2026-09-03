@@ -1,4 +1,4 @@
-import { Client, estypes } from "@elastic/elasticsearch";
+import { Client } from "@elastic/elasticsearch";
 import { textFragment, toolError, toolRefusal, type ToolResult } from "../../toolResult.js";
 import { budgeted } from "../../outputBudget.js";
 import { KEYWORD_FIELDS } from "./fields.js";
@@ -57,16 +57,14 @@ export async function topValues(
   const size = Math.min(Math.max(filters.size ?? DEFAULT_TOP_VALUES, 1), MAX_TOP_VALUES);
 
   try {
-    const response = await esClient.search<estypes.SearchResponse<unknown>>({
+    const response = await esClient.search<unknown>({
       index: indexPattern,
-      body: {
-        query: built.query,
-        size: 0,
-        aggs: { values: { terms: { field, size, missing: MISSING } } },
-      },
+      query: built.query,
+      size: 0,
+      aggs: { values: { terms: { field, size, missing: MISSING } } },
     });
 
-    const aggregation = response.body.aggregations?.["values"] as
+    const aggregation = response.aggregations?.["values"] as
       | {
           buckets?: { key: string | number; doc_count: number }[];
           sum_other_doc_count?: number;
@@ -75,7 +73,7 @@ export async function topValues(
     const buckets = aggregation?.buckets ?? [];
     const others = aggregation?.sum_other_doc_count ?? 0;
 
-    const matched = response.body.hits.total;
+    const matched = response.hits.total;
     const total = typeof matched === "number" ? matched : matched?.value ?? 0;
 
     let headline =

@@ -9,9 +9,10 @@ export async function reindex(
   query?: estypes.QueryDslQueryContainer
 ): Promise<ToolResult> {
   try {
-    // The 7.x client expects source/dest/script nested under `body`. Typing the
-    // body means a misspelt key fails to compile rather than at the cluster.
-    const body: NonNullable<estypes.ReindexRequest["body"]> = {
+    // Typing the request means a misspelt key — `dest.indx` — fails to compile
+    // rather than at the cluster.
+    const request: Omit<estypes.ReindexRequest, "body" | "querystring"> = {
+      wait_for_completion: false, // async, so large indices do not time out
       source: {
         index: sourceIndex,
         ...(query ? { query } : {}),
@@ -22,12 +23,9 @@ export async function reindex(
       ...(script ? { script } : {}),
     };
 
-    const response = await esClient.reindex<estypes.ReindexResponse>({
-      wait_for_completion: false, // async, so large indices do not time out
-      body,
-    });
+    const response = await esClient.reindex(request);
 
-    const taskId = response.body.task;
+    const taskId = response.task;
 
     return {
       content: [

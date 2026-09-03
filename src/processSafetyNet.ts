@@ -1,20 +1,25 @@
 /**
  * Keep one class of stray asynchronous error from killing the session.
  *
- * Cancelling a request makes the 7.x Elasticsearch client emit a second
- * `RequestAbortedError` outside any promise chain: the request it had queued is
- * resumed from an EventEmitter callback (`Transport.js`, the `product-check`
- * listener), notices `meta.aborted`, and hands the error to a callback whose
- * promise has already settled. The tool call itself rejects correctly — this is
- * an extra, unowned copy.
+ * The artifact it was built for was a 7.x one. Cancelling a request made that
+ * client emit a second `RequestAbortedError` outside any promise chain: the
+ * queued request was resumed from an EventEmitter callback in the product-check
+ * listener, noticed `meta.aborted`, and handed the error to a callback whose
+ * promise had already settled. The tool call itself rejected correctly - this
+ * was an extra, unowned copy.
  *
  * Unowned means unhandled, and an unhandled exception ends the process. For a
- * stdio server that is the whole MCP session, killed by a client doing something
- * it is entitled to do. So it is tolerated here.
+ * stdio server that is the whole MCP session, killed by a client doing
+ * something it is entitled to do. So it is tolerated here.
  *
- * Reproduced against the mocked connection; whether a real cluster's HTTP
- * connection behaves the same is untested, which is a reason to keep the net,
- * not to remove it.
+ * **Under the 9.x client this no longer reproduces.** The product check is a
+ * response-header check, so the EventEmitter path that emitted the second copy
+ * is gone, and cancellation goes through `AbortSignal` rather than an
+ * `.abort()` on a settled promise. Running the whole suite logs the net's
+ * message zero times. It is kept because it costs nothing and the failure it
+ * prevents is losing an entire session - not because a case is known to remain.
+ * If it is ever removed, remove it deliberately rather than because it looked
+ * unused.
  *
  * The net is deliberately narrow. Only this one error name passes; anything else
  * is logged and exits non-zero, which is what an unexpected exception should do.

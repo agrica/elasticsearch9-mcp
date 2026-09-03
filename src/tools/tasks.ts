@@ -1,4 +1,4 @@
-import { Client, estypes } from "@elastic/elasticsearch";
+import { Client } from "@elastic/elasticsearch";
 import { textFragment, toolError, type ToolResult } from "../toolResult.js";
 
 /**
@@ -11,11 +11,9 @@ export async function getTask(
   taskId: string
 ): Promise<ToolResult> {
   try {
-    const response = await esClient.tasks.get<estypes.TasksGetResponse>({
-      task_id: taskId,
-    });
+    const response = await esClient.tasks.get({ task_id: taskId });
 
-    const { completed, task, error } = response.body;
+    const { completed, task, error } = response;
     const content: ToolResult["content"] = [
       textFragment(
         `Task ${taskId}: ${completed ? "completed" : "still running"}`
@@ -62,12 +60,12 @@ export async function listTasks(
   actions?: string
 ): Promise<ToolResult> {
   try {
-    const response = await esClient.tasks.list<estypes.TasksListResponse>({
+    const response = await esClient.tasks.list({
       detailed: true,
       ...(actions ? { actions } : {}),
     });
 
-    const nodes = response.body.nodes ?? {};
+    const nodes = response.nodes ?? {};
     const rows: string[] = [];
 
     for (const [nodeId, node] of Object.entries(nodes)) {

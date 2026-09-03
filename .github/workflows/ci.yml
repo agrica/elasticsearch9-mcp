@@ -80,7 +80,7 @@ jobs:
           context: .
           push: false
           load: true # into the local daemon, so the next step can run it
-          tags: elasticsearch7-mcp:ci
+          tags: elasticsearch9-mcp:ci
           platforms: linux/amd64
           cache-from: type=gha
           cache-to: type=gha,mode=max
@@ -97,7 +97,7 @@ jobs:
           {"jsonrpc":"2.0","id":2,"method":"tools/list","params":{}}
           JSONL
 
-          timeout 60 docker run --rm -i -e ES_HOST=http://localhost:9200 elasticsearch7-mcp:ci < handshake.jsonl > mcp-response.jsonl
+          timeout 60 docker run --rm -i -e ES_HOST=http://localhost:9200 elasticsearch9-mcp:ci < handshake.jsonl > mcp-response.jsonl
 
           cat mcp-response.jsonl
           node scripts/check-mcp-tools.mjs mcp-response.jsonl

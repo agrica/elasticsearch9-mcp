@@ -52,10 +52,12 @@ describe("createClientSource", () => {
   });
 
   it("lets the bearer win over an API key on the base client", async () => {
-    // The child shares the parent's connection pool, whose connections carry the
-    // parent's own auth header. The design depends on the request-level header
-    // beating it — Transport.js:390 then Connection.js:261 — so this is the
-    // assertion that fails if that precedence ever changes.
+    // A parent carrying an API key has already put an `authorization` header
+    // into the options a child inherits, and `prepareHeaders` refuses to
+    // overwrite one that is present. So `child({ auth: { bearer } })` is
+    // silently ignored and the request leaves as the API key - the wrong
+    // identity, which is the failure this module exists to prevent. Setting
+    // the header outright is what wins, and this is the test that says so.
     const { client, mock, sentHeaders } = createMockedClient({
       auth: { apiKey: "base-key" },
     });
@@ -67,27 +69,36 @@ describe("createClientSource", () => {
     expect(lastAuthorization(sentHeaders)).toBe("Bearer tok-1");
   });
 
-  it("costs no extra round trip on rotation: the child skips the product check", async () => {
-    // `child()` copies the product-check symbol, so a rotation does not repeat
-    // the `GET /` the 7.x client uses to validate the cluster. That is the fact
-    // the whole injection point rests on.
+  it("costs no new connection on rotation: the child shares the pool", async () => {
+    // What the injection point rests on. In 9.x the product check is a
+    // response-header check rather than the 7.x `GET /`, so there is no round
+    // trip to skip any more - the fact that still matters is that a rotation
+    // reuses the parent's connection pool instead of opening a socket, which
+    // is what makes a child cheaper than rebuilding the client.
     const { client, mock } = createMockedClient();
     const root = capture(mock, { method: "GET", path: "/" }, {
       name: "es-node-1",
       cluster_name: "logging-cluster",
       cluster_uuid: "AAAAAAAAAAAAAAAAAAAAAA",
-      version: { number: "7.8.0", build_flavor: "default", lucene_version: "8.5.1" },
+      version: { number: "9.1.0", build_flavor: "default", lucene_version: "10.2.2" },
       tagline: "You Know, for Search",
     });
     capture(mock, { method: "GET", path: "/_cat/indices/*" }, []);
 
     const source = createClientSource(client, fixedTokens(["tok-1", "tok-2"]));
-    await (await source()).cat.indices({ format: "json", index: "*" });
+    const first = await source();
+    await first.cat.indices({ format: "json", index: "*" });
     const before = root.requests.length;
 
-    await (await source()).cat.indices({ format: "json", index: "*" });
+    const second = await source();
+    await second.cat.indices({ format: "json", index: "*" });
 
-    expect(root.requests.length, "a rotation must not re-run the product check").toBe(before);
+    expect(second, "a rotation must produce a different client").not.toBe(first);
+    expect(
+      second.connectionPool,
+      "a rotation must reuse the parent's connection pool"
+    ).toBe(client.connectionPool);
+    expect(root.requests.length, "a rotation must not add a round trip").toBe(before);
   });
 
   it("asks the provider on every call, so an expired token is renewed", async () => {

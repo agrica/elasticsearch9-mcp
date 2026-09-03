@@ -41,9 +41,9 @@ const INFO = {
   cluster_name: "logging-cluster",
   cluster_uuid: "AAAAAAAAAAAAAAAAAAAAAA",
   version: {
-    number: "7.8.0",
+    number: "9.1.0",
     build_flavor: "default",
-    lucene_version: "8.5.1",
+    lucene_version: "10.2.2",
   },
   tagline: "You Know, for Search",
 };

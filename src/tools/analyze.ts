@@ -33,15 +33,17 @@ export async function analyze(
   }
 
   try {
-    const body: NonNullable<estypes.IndicesAnalyzeRequest["body"]> = { text };
-    if (field !== undefined && field.trim().length > 0) body.field = field;
-    if (analyzer !== undefined && analyzer.trim().length > 0) body.analyzer = analyzer;
+    const request: Omit<estypes.IndicesAnalyzeRequest, "body" | "querystring"> =
+      { text };
+    if (field !== undefined && field.trim().length > 0) request.field = field;
+    if (analyzer !== undefined && analyzer.trim().length > 0)
+      request.analyzer = analyzer;
 
-    const response = await esClient.indices.analyze<estypes.IndicesAnalyzeResponse>(
-      index ? { index, body } : { body }
+    const response = await esClient.indices.analyze(
+      index ? { ...request, index } : request
     );
 
-    const tokens = response.body.tokens ?? [];
+    const tokens = response.tokens ?? [];
 
     const summary = [
       textFragment(

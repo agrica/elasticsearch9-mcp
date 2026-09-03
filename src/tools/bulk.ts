@@ -1,4 +1,4 @@
-import { Client, estypes } from "@elastic/elasticsearch";
+import { Client } from "@elastic/elasticsearch";
 import {
   textFragment,
   toolError,
@@ -62,19 +62,19 @@ export async function bulk(
     // per batch is the expensive part, hence the switch.
     const refreshRequested = refresh ?? true;
 
-    // the 7.x client expects the ndjson operations under `body`
-    const response = await esClient.bulk<estypes.BulkResponse>({
+    // `operations` is the named field the ndjson action/document pairs go in.
+    const response = await esClient.bulk({
       refresh: refreshRequested,
-      body: operations,
+      operations,
     });
 
-    const items = response.body.items;
+    const items = response.items;
     const failed = items.filter((item) => item.index?.error);
     const successCount = items.length - failed.length;
 
     const summary: ToolResult["content"] = [
       textFragment(
-        `Bulk import completed:\nTotal documents: ${documents.length}\nSuccessfully imported: ${successCount}\nFailed: ${failed.length}\nProcessing time: ${response.body.took}ms` +
+        `Bulk import completed:\nTotal documents: ${documents.length}\nSuccessfully imported: ${successCount}\nFailed: ${failed.length}\nProcessing time: ${response.took}ms` +
           (refreshRequested
             ? ""
             : "\nRefresh was skipped, so the documents are not searchable yet.")

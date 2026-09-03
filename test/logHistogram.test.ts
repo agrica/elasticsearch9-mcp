@@ -11,7 +11,7 @@ import {
 } from "./support/mockClient.js";
 
 const PATTERN = "logs-app-*";
-const ROUTE = { method: "POST", path: "/logs-app-*/_search" };
+const ROUTE = { method: "POST", path: "/logs-app-*" };
 
 function buckets(entries: [string, number][]) {
   return {

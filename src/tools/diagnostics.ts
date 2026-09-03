@@ -1,4 +1,4 @@
-import { Client, estypes } from "@elastic/elasticsearch";
+import { Client } from "@elastic/elasticsearch";
 import { textFragment, toolError, type ToolResult } from "../toolResult.js";
 import { budgeted, chunkedJson, fitRecords } from "../outputBudget.js";
 
@@ -18,19 +18,16 @@ export async function explainAllocation(
   primary?: boolean
 ): Promise<ToolResult> {
   try {
-    const body =
+    const target =
       index !== undefined
         ? { index, shard: shard ?? 0, primary: primary ?? true }
         : undefined;
 
-    const response = await esClient.cluster.allocationExplain<
-      estypes.ClusterAllocationExplainResponse
-    >({
+    const explanation = await esClient.cluster.allocationExplain({
       include_disk_info: true,
-      ...(body ? { body } : {}),
+      ...(target ?? {}),
     });
 
-    const explanation = response.body;
     const content: ToolResult["content"] = [
       textFragment(
         `Shard ${explanation.index}[${explanation.shard}] ${
@@ -85,16 +82,13 @@ export async function listShards(
   verbose?: boolean
 ): Promise<ToolResult> {
   try {
-    const response = await esClient.cat.shards<
-      estypes.CatShardsShardsRecord[]
-    >({
+    const shards = await esClient.cat.shards({
       format: "json",
       bytes: "b",
       ...(index ? { index } : {}),
       h: "index,shard,prirep,state,docs,store,node,unassigned.reason",
     });
 
-    const shards = response.body;
     const unhealthy = shards.filter((shard) => shard.state !== "STARTED");
 
     const summary: ToolResult["content"] = [
@@ -164,11 +158,11 @@ export async function getIndexStats(
   index: string
 ): Promise<ToolResult> {
   try {
-    const response = await esClient.indices.stats<estypes.IndicesStatsResponse>({
+    const response = await esClient.indices.stats({
       index,
     });
 
-    const stats = response.body.indices?.[index]?.total;
+    const stats = response.indices?.[index]?.total;
 
     if (!stats) {
       return {
@@ -206,13 +200,11 @@ export async function getIndexStats(
  */
 export async function listNodes(esClient: Client): Promise<ToolResult> {
   try {
-    const response = await esClient.cat.nodes<estypes.CatNodesNodesRecord[]>({
+    const nodes = await esClient.cat.nodes({
       format: "json",
       bytes: "b",
       h: "name,node.role,master,heap.percent,ram.percent,cpu,load_1m,disk.used_percent,disk.avail",
     });
-
-    const nodes = response.body;
 
     // No verbose switch here: nodes number in the tens, not the thousands, so
     // this tool was never the hazard. The budget is a backstop, not a fix.
@@ -273,11 +265,15 @@ export async function getNodeStats(
   verbose?: boolean
 ): Promise<ToolResult> {
   try {
-    const response = await esClient.nodes.stats<estypes.NodesStatsResponse>({
-      metric: "jvm,thread_pool,breaker",
+    // An array of enumerated metrics, where the 7.x client took a
+    // comma-separated string. The API still accepts the string on the wire; the
+    // gain is that a misspelt metric is now a compile error rather than a
+    // cluster one.
+    const response = await esClient.nodes.stats({
+      metric: ["jvm", "thread_pool", "breaker"],
     });
 
-    const nodes = Object.values(response.body.nodes ?? {});
+    const nodes = Object.values(response.nodes ?? {});
     const blocks: string[] = [];
     let busy = 0;
     let tripped = 0;
@@ -292,8 +288,8 @@ export async function getNodeStats(
       );
 
       // The collectors are iterated rather than named: "young" and "old" are
-      // what a 7.x node running CMS or G1 reports today, but the names come
-      // from the JVM, not from Elasticsearch.
+      // what a node running G1 reports today, but the names come from the JVM,
+      // not from Elasticsearch.
       const collectors = Object.entries(node.jvm?.gc?.collectors ?? {});
       if (collectors.length > 0) {
         lines.push(

@@ -1,21 +1,21 @@
 {
-  "name": "@agrica/elasticsearch7-mcp",
-  "version": "0.4.1",
-  "description": "Elasticsearch 7.x MCP Server",
+  "name": "@agrica/elasticsearch9-mcp",
+  "version": "0.5.0",
+  "description": "Elasticsearch 9.x MCP Server",
   "keywords": [
     "elasticsearch",
-    "elasticsearch7",
+    "elasticsearch9",
     "search",
     "mcp",
     "mcp-server"
   ],
-  "homepage": "https://github.com/agrica/elasticsearch7-mcp#readme",
+  "homepage": "https://github.com/agrica/elasticsearch9-mcp#readme",
   "bugs": {
-    "url": "https://github.com/agrica/elasticsearch7-mcp/issues"
+    "url": "https://github.com/agrica/elasticsearch9-mcp/issues"
   },
   "repository": {
     "type": "git",
-    "url": "git+https://github.com/agrica/elasticsearch7-mcp.git"
+    "url": "git+https://github.com/agrica/elasticsearch9-mcp.git"
   },
   "license": "MIT",
   "author": "Simon",
@@ -24,7 +24,7 @@
   "main": "dist/index.js",
   "types": "./dist/index.d.ts",
   "bin": {
-    "elasticsearch7-mcp": "dist/index.js"
+    "elasticsearch9-mcp": "dist/index.js"
   },
   "files": [
     "dist"
@@ -42,12 +42,12 @@
     "test:watch": "vitest"
   },
   "dependencies": {
-    "@elastic/elasticsearch": "^7.17.14",
+    "@elastic/elasticsearch": "^9.5.1",
     "@modelcontextprotocol/sdk": "^1.30.0",
     "zod": "^4.4.3"
   },
   "devDependencies": {
-    "@elastic/elasticsearch-mock": "^1.0.0",
+    "@elastic/elasticsearch-mock": "^2.1.0",
     "@types/node": "^24.13.3",
     "shx": "0.4.0",
     "typescript": "^7.0.2",

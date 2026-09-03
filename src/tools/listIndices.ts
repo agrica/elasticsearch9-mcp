@@ -1,4 +1,4 @@
-import { Client, estypes } from "@elastic/elasticsearch";
+import { Client } from "@elastic/elasticsearch";
 import { textFragment, toolError, type ToolResult } from "../toolResult.js";
 import { budgeted, chunkedJson, fitRecords } from "../outputBudget.js";
 
@@ -14,16 +14,14 @@ export async function listIndices(
   verbose?: boolean
 ): Promise<ToolResult> {
   try {
-    const response = await esClient.cat.indices<
-      estypes.CatIndicesIndicesRecord[]
-    >({
+    const response = await esClient.cat.indices({
       format: "json",
       index: pattern || "*",
       // Sizes in bytes, so a caller can compare them instead of parsing "4.7gb".
       bytes: "b",
     });
 
-    const indicesInfo = response.body.map((index) => ({
+    const indicesInfo = response.map((index) => ({
       index: index.index,
       health: index.health,
       status: index.status,

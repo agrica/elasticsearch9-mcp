@@ -294,7 +294,7 @@ export function registerDataTools(server: McpServer, source: ClientSource): void
     "create_index_template",
     {
       title: "Create or update an index template",
-      description: "Create or update a composable index template (Elasticsearch 7.8+). It applies only to indices created after it, never to existing ones.",
+      description: "Create or update a composable index template (`_index_template`). It applies only to indices created after it, never to existing ones.",
       inputSchema: {
         name: requiredText("Template name", "Template name is required"),
       

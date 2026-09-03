@@ -30,11 +30,11 @@ you just built, replace the command with `node` and the absolute path to
 `dist/index.js`:
 
 ```bash
-claude mcp add es7-dev \
+claude mcp add es9-dev \
   --env ES_HOST=http://localhost:9200 \
   --env ES_ADMIN_TOOLS=true \
   --env ES_ALLOW_DESTRUCTIVE=true \
-  -- node /absolute/path/to/elasticsearch7-mcp/dist/index.js
+  -- node /absolute/path/to/elasticsearch9-mcp/dist/index.js
 ```
 
 A dev deployment is the place to turn both gates on — that is what
@@ -131,20 +131,24 @@ the script scans the fragments and exits non-zero on any failure.
 ## Docker
 
 ```bash
-docker build -t elasticsearch7-mcp:dev .
+docker build -t elasticsearch9-mcp:dev .
 ```
 
 CI builds the same Dockerfile on every pull request and pipes an MCP handshake
 into the container, so a break surfaces on the PR rather than on the tag that was
 supposed to ship it.
 
-## Elasticsearch 7.x, deliberately
+## Elasticsearch 9.x, deliberately
 
-`@elastic/elasticsearch` is pinned to `^7.17.14`. **Do not upgrade it to 8.x or
-9.x**: the 8.x client hardcodes a product check requiring the `x-elastic-product`
-header (which Elasticsearch only emits from 7.14) and `compatible-with=8` media
-types that a 7.x server rejects. Neither is reachable through `ClientOptions`. A
-real 8.x upgrade means re-migrating every tool, not bumping a version.
+`@elastic/elasticsearch` is pinned to `^9.5.1`. **Do not downgrade it to 7.x**: the
+9.x client requires the `x-elastic-product` response header, which Elasticsearch
+emits only from 7.14, and negotiates `compatible-with=9` media types that an older
+server rejects. It also takes its request bodies as top-level fields and returns
+responses unwrapped, where the 7.x client nested requests under `body` and wrapped
+every response in `{ body, statusCode, headers }`. Moving between the two means
+re-migrating every tool, not bumping a version - which is what
+[docs/superpowers/specs/2026-09-03-elasticsearch-9x-migration-design.md](docs/superpowers/specs/2026-09-03-elasticsearch-9x-migration-design.md)
+records.
 
 See [CLAUDE.md](CLAUDE.md) for the architecture, the tool contract, and the
 conventions a change is expected to follow.

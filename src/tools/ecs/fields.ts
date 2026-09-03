@@ -5,10 +5,20 @@
  * returns zero documents, which a calling model reads as "there is nothing".
  * A silent empty answer is the failure mode worth centralising against.
  *
- * The types are those of **ECS 1.x**, which is what an Elasticsearch 7.8 cluster
- * can express: `match_only_text` arrived in 7.14 and `wildcard` in 7.9, so a
- * mapping pushed to 7.8 necessarily predates ECS 1.12, where `error.message`
- * and `error.stack_trace` moved to those types. See
+ * The field types assumed here are **ECS 1.x**, and that is a choice about the
+ * data rather than about the cluster. These tools never create the mapping:
+ * they query whatever the deployment already indexed, which on a cluster
+ * upgraded to 9.x is routinely still ECS 1.x-typed. So the conservative case
+ * is the one to code against - `error.message` as `text` with no `keyword`
+ * sub-field, and `error.stack_trace` never aggregated because ECS 1.x sets
+ * `ignore_above: 1024` on it.
+ *
+ * Note that the *reason* for this changed with the migration. Under the 7.8
+ * target it was a hard constraint: `match_only_text` arrived in 7.14 and
+ * `wildcard` in 7.9, so the cluster could not express ECS 1.12+ types at all. A
+ * 9.x cluster can, so a deployment whose logs are ECS 1.12+ could support a
+ * cheaper `error_summary`. Supporting both shapes is a separate change, not
+ * part of this port. See
  * docs/superpowers/specs/2026-08-25-ecs-log-search-design.md.
  */
 

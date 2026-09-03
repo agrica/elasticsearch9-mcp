@@ -1,4 +1,4 @@
-import { Client, estypes } from "@elastic/elasticsearch";
+import { Client } from "@elastic/elasticsearch";
 import { textFragment, toolError, type ToolResult } from "../toolResult.js";
 
 export async function getClusterHealth(
@@ -6,13 +6,10 @@ export async function getClusterHealth(
   includeIndices: boolean = false
 ): Promise<ToolResult> {
   try {
-    const response = await esClient.cluster.health<
-      estypes.ClusterHealthResponse
-    >({
+    const health = await esClient.cluster.health({
       level: includeIndices ? "indices" : "cluster",
     });
 
-    const health = response.body;
     const content: ToolResult["content"] = [];
 
     // cluster-level overview

@@ -1,6 +1,28 @@
-import { Client, errors } from "@elastic/elasticsearch";
-import type { Connection } from "@elastic/elasticsearch";
+import { Client } from "@elastic/elasticsearch";
+import type { BaseConnection } from "@elastic/elasticsearch";
+import { createRequire } from "node:module";
 import elasticsearchMock from "@elastic/elasticsearch-mock";
+
+/**
+ * `ResponseError` taken from the CommonJS copy of the client, which is the one
+ * the mock sees.
+ *
+ * The mock turns a resolver's return value into an HTTP failure by testing
+ * `payload instanceof ResponseError` against the class it required itself. The
+ * 9.x client ships both an ESM and a CommonJS entry point, and under vitest the
+ * two load as separate module instances — so an error built from the ESM
+ * `import` fails that test, and the mock serialises it as a **200 response body**
+ * instead. That is a silent inversion: every "reports a cluster failure rather
+ * than throwing" test passes a success into a tool and then asserts it failed.
+ *
+ * It did not arise under the 7.x client because that one was CommonJS only, so
+ * both paths reached the same object. Requiring it here is what keeps the class
+ * identity the mock is comparing against.
+ */
+const require_ = createRequire(import.meta.url);
+const { errors } = require_(
+  "@elastic/elasticsearch"
+) as typeof import("@elastic/elasticsearch");
 
 /**
  * Minimal surface of @elastic/elasticsearch-mock that these tests use.
@@ -8,10 +30,12 @@ import elasticsearchMock from "@elastic/elasticsearch-mock";
  * The package declares an ESM `export default` in its .d.ts while index.js is
  * CommonJS, so TypeScript resolves the import to the module namespace and no
  * import form is constructable. The value is right at runtime — only its type
- * needs help, so the cast is done once, here.
+ * needs help, so the cast is done once, here. Still true of mock 2.x: the
+ * mismatch was never fixed, only inherited.
  *
- * Note the version constraint: mock 1.x extends the 7.x client's `Connection`.
- * Mock 2.x extends `BaseConnection`, which only the 8.x client exports.
+ * Note the version constraint, now pointing the other way. Mock 2.x extends
+ * `BaseConnection` and is developed against the 9.x client; mock 1.x extended
+ * the 7.x client's `Connection`, which 9.x does not export.
  */
 export interface MockPattern {
   method: string | string[];
@@ -24,31 +48,36 @@ export interface ClientMock {
   add(pattern: MockPattern, resolver: (params: CapturedRequest) => unknown): ClientMock;
   clear(pattern: Pick<MockPattern, "method" | "path">): ClientMock;
   clearAll(): ClientMock;
-  getConnection(): typeof Connection;
+  getConnection(): typeof BaseConnection;
 }
 
 const ClientMockCtor = elasticsearchMock as unknown as new () => ClientMock;
 
 /**
  * A `GET /` payload shaped like the target cluster's. Identifiers are
- * placeholders on purpose — this repository is public — but the three fields the
- * 7.x product check actually reads are the real ones: `version.number`,
- * `version.build_flavor` and `tagline`.
+ * placeholders on purpose — this repository is public.
+ *
+ * Unlike its 7.x predecessor this payload is not what makes the client accept
+ * the cluster. The 9.x product check reads the `x-elastic-product` response
+ * header, which the mock sets on every response, rather than validating the
+ * `tagline` and `version.build_flavor` of `GET /` the way the 7.x check did for
+ * pre-7.14 servers. The payload is still realistic because `get_cluster_info`
+ * renders it and a test asserts what the tools simulate.
  */
-export const INFO_7_8_0 = {
+export const INFO_9_1_0 = {
   name: "es-node-1",
   cluster_name: "logging-cluster",
   cluster_uuid: "AAAAAAAAAAAAAAAAAAAAAA",
   version: {
-    number: "7.8.0",
+    number: "9.1.0",
     build_flavor: "default",
-    build_type: "rpm",
+    build_type: "docker",
     build_hash: "757314695644ea9a1dc2fecd26d1a43856725e65",
-    build_date: "2020-06-14T19:35:50.234439Z",
+    build_date: "2025-07-16T10:14:02.204321Z",
     build_snapshot: false,
-    lucene_version: "8.5.1",
-    minimum_wire_compatibility_version: "6.8.0",
-    minimum_index_compatibility_version: "6.0.0-beta1",
+    lucene_version: "10.2.2",
+    minimum_wire_compatibility_version: "8.19.0",
+    minimum_index_compatibility_version: "8.0.0",
   },
   tagline: "You Know, for Search",
 };
@@ -76,36 +105,46 @@ export type CapturedRequest = {
 /**
  * A client wired to an in-process mock instead of a real cluster.
  *
- * `GET /` is pre-registered because the 7.x client runs its product check
- * there before the first real request: answering with a 7.8.0 payload is what
- * makes the client accept this "cluster" at all.
+ * `GET /` is pre-registered because `info()` is reachable through the tools and
+ * through the cancellation tests; an unregistered route would answer 404 there.
+ * It is no longer the product check's business — see `INFO_9_1_0`.
  */
 export function createMockedClient(
   options: Partial<ConstructorParameters<typeof Client>[0]> = {}
 ): { client: Client; mock: ClientMock; sentHeaders: Record<string, string>[] } {
   const mock = new ClientMockCtor();
-  mock.add({ method: "GET", path: "/" }, () => INFO_7_8_0);
+  mock.add({ method: "GET", path: "/" }, () => INFO_9_1_0);
 
   // Headers are recorded at the connection, not in the route resolver: the mock
-  // package strips them before calling the resolver, which receives only
-  // method, path, body and querystring. The connection's `request` is where the
-  // merged set exists — the same place the real client would send from — so this
-  // is what makes "which credential did this request carry" an answerable
-  // question. Subclassing the mock's own Connection is its supported extension
-  // point; the `any` is the same concession the cast above documents.
+  // normalises the request down to method, path, body and querystring before
+  // calling the resolver, so headers are not visible there. The connection's
+  // `request` is where the merged set exists — the same place the real client
+  // would send from — so this is what makes "which credential did this request
+  // carry" an answerable question. Subclassing the mock's own connection is its
+  // supported extension point; the `any` is the same concession the cast above
+  // documents.
   const sentHeaders: Record<string, string>[] = [];
   const MockConnection = mock.getConnection();
 
   class RecordingConnection extends MockConnection {
-    request(params: any, callback: any): any {
+    // Promise-returning in transport 9, where the 7.x connection took a
+    // callback. The signature is the only thing that changed: the recording is
+    // still a push and a delegation.
+    request(params: any, options: any): any {
       sentHeaders.push({ ...(params?.headers ?? {}) });
-      return (super.request as any)(params, callback);
+      return (super.request as any)(params, options);
     }
+
+    // `BaseConnection.close()` throws unless a subclass implements it, and the
+    // mock's connection does not — so `client.close()` fails against a mocked
+    // cluster rather than resolving. There is nothing to close here: the mock
+    // holds no socket.
+    async close(): Promise<void> {}
   }
 
   const client = new Client({
     node: "http://localhost:9200",
-    Connection: RecordingConnection as unknown as typeof Connection,
+    Connection: RecordingConnection as unknown as typeof BaseConnection,
     ...options,
   });
 
@@ -121,9 +160,11 @@ export function lastAuthorization(
 
 /**
  * Register a route and capture what the tool actually sent. Asserting on the
- * captured request is the point of mocking at the connection layer: it fails
- * when the query DSL is not nested under `body`, which a hand-rolled fake
- * client would happily accept.
+ * captured request is the point of mocking at the connection layer: the body
+ * recorded here is the one that went on the wire, so a query DSL the tool
+ * failed to send — or sent under the 9.x `body` escape hatch instead of as
+ * top-level fields — shows up as a failing assertion rather than as a passing
+ * test against a client that never existed.
  */
 export function capture(
   mock: ClientMock,
@@ -166,7 +207,7 @@ export function isFailure(result: ToolResult): boolean {
  * unregistered: the mock answers an unknown route with 404, and a tool that
  * tolerates 404 — `getIndexTemplate` does, on purpose — would then look
  * successful. `GET /` stays registered so the failure is the API call, not the
- * product check.
+ * client's own bookkeeping.
  */
 export function failEveryRoute(mock: ClientMock): void {
   const serverError = () =>

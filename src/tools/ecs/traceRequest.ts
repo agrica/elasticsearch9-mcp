@@ -205,56 +205,60 @@ export async function traceRequest(
   // influence scoring, and the tool would return the whole window.
   const query: estypes.QueryDslQueryContainer = {
     bool: {
-      ...built.query.bool,
+      // Optional chaining and a fallback, because in 9.x
+      // `QueryDslQueryContainer` is `ExactlyOne<…>` over a type whose every
+      // property is optional — so the union it produces includes `undefined`,
+      // and reading a clause off one needs guarding even where the value cannot
+      // be absent. `buildLogQuery` always returns a `bool` container on its
+      // success branch; this satisfies the type without pretending otherwise.
+      ...(built.query?.bool ?? {}),
       should: CORRELATION_FIELDS.map((field) => ({ term: { [field]: identifier } })),
       minimum_should_match: 1,
     },
   };
 
   try {
-    const response = await esClient.search<estypes.SearchResponse<TraceSource>>({
+    const response = await esClient.search<TraceSource>({
       index: indexPattern,
-      body: {
-        query,
-        size,
-        // Oldest first: the answer is the order things happened in.
-        sort: [{ [TIMESTAMP]: { order: "asc" } }],
-        _source: verbose ? [...TRACE_FIELDS, STACK_TRACE] : [...TRACE_FIELDS],
-        aggs: {
-          // Ordered by when each service first appears, which is the order the
-          // request travelled in. `terms` ordered by a sub-aggregation is
-          // approximate across shards in general; here the whole trace is a
-          // handful of services, so every one of them is in the response and the
-          // ordering is over the complete set.
-          hops: {
-            terms: {
-              field: KEYWORD_FIELDS.service,
-              size: MAX_HOPS,
-              order: { first: "asc" },
-            },
-            aggs: {
-              first: { min: { field: TIMESTAMP } },
-              last: { max: { field: TIMESTAMP } },
-              env: { terms: { field: KEYWORD_FIELDS.environment, size: VALUES_PER_HOP } },
-              host: { terms: { field: KEYWORD_FIELDS.host, size: VALUES_PER_HOP } },
-            },
+      query,
+      size,
+      // Oldest first: the answer is the order things happened in.
+      sort: [{ [TIMESTAMP]: { order: "asc" } }],
+      _source: verbose ? [...TRACE_FIELDS, STACK_TRACE] : [...TRACE_FIELDS],
+      aggs: {
+        // Ordered by when each service first appears, which is the order the
+        // request travelled in. `terms` ordered by a sub-aggregation is
+        // approximate across shards in general; here the whole trace is a
+        // handful of services, so every one of them is in the response and the
+        // ordering is over the complete set.
+        hops: {
+          terms: {
+            field: KEYWORD_FIELDS.service,
+            size: MAX_HOPS,
+            order: { first: "asc" },
           },
-          levels: { terms: { field: KEYWORD_FIELDS.level, size: 10 } },
-          // The failures come from an aggregation, not from the returned hits.
-          // Derived from the hits they would be bounded by `limit`, and on a
-          // real 385-event trace the one ERROR sat past the 200th line — so the
-          // tool answered with a chain and no reason it broke, while its own
-          // description promised the opposite. An aggregation sees the whole
-          // request whatever the timeline is capped at.
-          failures: {
-            filter: { terms: { [KEYWORD_FIELDS.level]: [...FAILURE_TERMS] } },
-            aggs: {
-              events: {
-                top_hits: {
-                  size: MAX_FAILURES_SHOWN,
-                  sort: [{ [TIMESTAMP]: { order: "asc" } }],
-                  _source: [...TRACE_FIELDS],
-                },
+          aggs: {
+            first: { min: { field: TIMESTAMP } },
+            last: { max: { field: TIMESTAMP } },
+            env: { terms: { field: KEYWORD_FIELDS.environment, size: VALUES_PER_HOP } },
+            host: { terms: { field: KEYWORD_FIELDS.host, size: VALUES_PER_HOP } },
+          },
+        },
+        levels: { terms: { field: KEYWORD_FIELDS.level, size: 10 } },
+        // The failures come from an aggregation, not from the returned hits.
+        // Derived from the hits they would be bounded by `limit`, and on a
+        // real 385-event trace the one ERROR sat past the 200th line — so the
+        // tool answered with a chain and no reason it broke, while its own
+        // description promised the opposite. An aggregation sees the whole
+        // request whatever the timeline is capped at.
+        failures: {
+          filter: { terms: { [KEYWORD_FIELDS.level]: [...FAILURE_TERMS] } },
+          aggs: {
+            events: {
+              top_hits: {
+                size: MAX_FAILURES_SHOWN,
+                sort: [{ [TIMESTAMP]: { order: "asc" } }],
+                _source: [...TRACE_FIELDS],
               },
             },
           },
@@ -262,7 +266,7 @@ export async function traceRequest(
       },
     });
 
-    const { hits, aggregations } = response.body;
+    const { hits, aggregations } = response;
     const total = typeof hits.total === "number" ? hits.total : hits.total?.value ?? 0;
     const returned = hits.hits.length;
 

@@ -146,11 +146,11 @@ describe("get_task", () => {
 
 describe("cluster_info", () => {
   it("reports the version, which decides what query DSL is available", async () => {
-    const { client } = createMockedClient(); // GET / is pre-registered as 7.8.0
+    const { client } = createMockedClient(); // GET / is pre-registered as 9.1.0
 
     const text = textOf(await getClusterInfo(client));
 
-    expect(text).toContain("Elasticsearch: 7.8.0 (default)");
+    expect(text).toContain("Elasticsearch: 9.1.0 (default)");
     expect(text).toContain("logging-cluster");
   });
 });

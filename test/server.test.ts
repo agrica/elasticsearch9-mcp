@@ -405,14 +405,14 @@ describe("MCP server registration", () => {
     // in a client, without reading each entry's environment.
     const { client } = await connectedClient({ instanceLabel: "staging" });
 
-    expect(client.getServerVersion()?.title).toBe("Elasticsearch 7.x — staging");
+    expect(client.getServerVersion()?.title).toBe("Elasticsearch 9.x — staging");
     await client.close();
   });
 
   it("falls back to a plain title when no label is set", async () => {
     const { client } = await connectedClient();
 
-    expect(client.getServerVersion()?.title).toBe("Elasticsearch 7.x");
+    expect(client.getServerVersion()?.title).toBe("Elasticsearch 9.x");
     await client.close();
   });
 

@@ -11,7 +11,7 @@ import {
 } from "./support/mockClient.js";
 
 const PATTERN = "logs-app-*";
-const ROUTE = { method: "POST", path: "/logs-app-*/_search" };
+const ROUTE = { method: "POST", path: "/logs-app-*" };
 
 function hit(source: Record<string, unknown>) {
   return { _index: "logs-app-2026.08.25", _id: "1", _score: null, _source: source };
@@ -36,9 +36,10 @@ describe("searchLogs", () => {
       requestId: "req-9",
     });
 
-    // Nested under `body` — the 7.x shape. This is what the connection-level
-    // mock exists to catch: a DSL sent as top-level parameters would be
-    // accepted by a hand-rolled fake and dropped by the real client.
+    // The body the client assembled from the tool's top-level parameters. This
+    // is what the connection-level mock exists to catch: a DSL that never
+    // reached the wire would be accepted by a hand-rolled fake and dropped by
+    // the real client.
     const body = firstRequest(captured).body;
     const filters = body.query.bool.filter;
 

@@ -33,8 +33,9 @@ describe("search", () => {
 
     await search(client, "logs-2026", { size: 5, from: 10, query: { match_all: {} } });
 
-    // The 7.x client puts the request body on the wire; if a tool passed the DSL
-    // as top-level params instead, these keys would land in the querystring.
+    // The tool passes the DSL as top-level parameters and the client assembles
+    // the request body from them, so this is what goes on the wire. A tool that
+    // nested them under the 9.x `body` escape hatch would send something else.
     expect(search_.requests).toHaveLength(1);
     expect(firstRequest(search_).body).toMatchObject({
       size: 5,
@@ -147,11 +148,11 @@ describe("search", () => {
     // is keyed by the concrete indices — so the old lookup found no fields for
     // exactly the callers most likely to want them.
     const { client, mock } = createMockedClient();
-    mock.add({ method: "GET", path: "/logs-*/_mapping" }, () => ({
+    mock.add({ method: "GET", path: "/logs-*" }, () => ({
       "logs-2026.01": { mappings: { properties: { message: { type: "text" } } } },
       "logs-2026.02": { mappings: { properties: { stack: { type: "text" } } } },
     }));
-    const search_ = capture(mock, { method: "POST", path: "/logs-*/_search" }, hits([]));
+    const search_ = capture(mock, { method: "POST", path: "/logs-*" }, hits([]));
 
     await search(client, "logs-*", { query: { match_all: {} } });
 

@@ -1,4 +1,4 @@
-import { Client, estypes } from "@elastic/elasticsearch";
+import { Client } from "@elastic/elasticsearch";
 import { textFragment, toolError, toolRefusal, type ToolResult } from "../../toolResult.js";
 import { budgeted } from "../../outputBudget.js";
 import { KEYWORD_FIELDS, TIMESTAMP } from "./fields.js";
@@ -54,8 +54,8 @@ export async function logHistogram(
   const interval = derived ? suggestInterval(since) : given;
 
   const histogram: Record<string, unknown> = {
-    // `fixed_interval`, not the deprecated `interval`: 7.x accepts both and warns
-    // about the second. Fixed rather than calendar because every width this tool
+    // `fixed_interval`, not `interval`: the latter was removed in 8.0, so it is
+    // no longer a choice. Fixed rather than calendar because every width this
     // derives is a fixed duration, so branching on the unit would buy nothing.
     date_histogram: { field: TIMESTAMP, fixed_interval: interval, min_doc_count: 0 },
   };
@@ -67,17 +67,15 @@ export async function logHistogram(
   }
 
   try {
-    const response = await esClient.search<estypes.SearchResponse<unknown>>({
+    const response = await esClient.search<unknown>({
       index: indexPattern,
-      body: {
-        query: built.query,
-        // The buckets are the answer; the documents would only be paid for.
-        size: 0,
-        aggs: { over_time: histogram },
-      },
+      query: built.query,
+      // The buckets are the answer; the documents would only be paid for.
+      size: 0,
+      aggs: { over_time: histogram },
     });
 
-    const aggregation = response.body.aggregations?.["over_time"] as
+    const aggregation = response.aggregations?.["over_time"] as
       | { buckets?: TimeBucket[] }
       | undefined;
     const buckets = aggregation?.buckets ?? [];

@@ -88,9 +88,9 @@ describe("createMapping", () => {
   });
 
   it("creates the index when it does not exist — a HEAD 404 must not throw", async () => {
-    // The 7.x client casts HEAD responses to a boolean and ignores a 404, which
-    // is what makes this branch reachable at all. No HEAD route is registered,
-    // so the mock answers 404.
+    // `indices.exists` is declared as returning a boolean, so a 404 comes back
+    // as `false` rather than throwing - which is what makes this branch
+    // reachable. No HEAD route is registered, so the mock answers 404.
     const { client, mock } = createMockedClient();
     const create = capture(mock, { method: "PUT", path: "/fresh" }, {
       acknowledged: true,

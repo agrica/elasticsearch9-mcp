@@ -45,7 +45,9 @@ describe("createIndex", () => {
 
     await createIndex(client, "plain");
 
-    expect(firstRequest(create).body).toEqual({});
+    // No body at all, rather than an empty object: with neither settings nor
+    // mappings there is nothing to nest, and the flat request sends nothing.
+    expect(firstRequest(create).body).toBeNull();
   });
 
   it("flags an unacknowledged creation", async () => {

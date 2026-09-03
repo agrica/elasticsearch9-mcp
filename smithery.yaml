@@ -10,7 +10,7 @@ startCommand:
     properties:
       esHost:
         type: string
-        description: Your Elasticsearch 7.x instance URL, or several separated by commas (or legacy HOST)
+        description: Your Elasticsearch 9.x instance URL, or several separated by commas (or legacy HOST)
       esApiKey:
         type: string
         description: Your Elasticsearch API key for authentication (or legacy API_KEY)

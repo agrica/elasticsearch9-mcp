@@ -81,23 +81,21 @@ export async function searchLogs(
   const size = Math.min(Math.max(requested, 1), MAX_LOG_HITS);
 
   try {
-    const response = await esClient.search<estypes.SearchResponse<LogSource>>({
+    const response = await esClient.search<LogSource>({
       index: indexPattern,
-      body: {
-        query: built.query,
-        size,
-        // Newest first: a log question is about the present, and paging backwards
-        // through time with `until` is what the next page means here.
-        sort: [{ [TIMESTAMP]: { order: "desc" } }],
-        // Only the fields the line is rendered from. On five hundred ECS events
-        // the whole `_source` is the difference between an answer and an
-        // exhausted budget, and the stack trace is the largest field of all —
-        // so it is not even requested unless it will be printed.
-        _source: verbose ? [...RENDERED_FIELDS, STACK_TRACE] : [...RENDERED_FIELDS],
-      },
+      query: built.query,
+      size,
+      // Newest first: a log question is about the present, and paging backwards
+      // through time with `until` is what the next page means here.
+      sort: [{ [TIMESTAMP]: { order: "desc" } }],
+      // Only the fields the line is rendered from. On five hundred ECS events
+      // the whole `_source` is the difference between an answer and an
+      // exhausted budget, and the stack trace is the largest field of all —
+      // so it is not even requested unless it will be printed.
+      _source: verbose ? [...RENDERED_FIELDS, STACK_TRACE] : [...RENDERED_FIELDS],
     });
 
-    const { hits } = response.body;
+    const { hits } = response;
     const total = typeof hits.total === "number" ? hits.total : hits.total?.value ?? 0;
     const returned = hits.hits.length;
 

@@ -18,20 +18,30 @@ export type ClientSource = () => Promise<Client>;
  * Without a token provider this is the trivial path: one client, forever, and
  * the promise is already resolved. With one, each token gets a child client.
  *
- * `child()` is what makes rotation cheap, and it is worth knowing why rather
- * than trusting it: the 7.17 client's `child()` shares the parent's connection
- * pool *and* copies the product-check symbol (`index.js:260-288`), so a child
- * opens no new sockets and does not repeat the `GET /` the 7.x client uses to
- * validate the cluster. Passing `auth` to it becomes an `Authorization` header
- * on the child's transport, which wins over the shared connection's own header —
- * `Transport.js:390` then `Connection.js:261` both let the more specific headers
- * through. So a bearer child works even when the parent carries an API key.
+ * `child()` is what makes rotation cheap: it shares the parent's connection
+ * pool, so a rotation opens no new socket and keeps keep-alive.
+ *
+ * **The header is set directly, not through `auth`, and that is not a style
+ * choice.** `Client.child()` merges its options over the parent's and then calls
+ * `prepareHeaders(options.headers, options.auth)`, which assigns an
+ * `authorization` header *only when one is not already there*
+ * (`BaseConnection.js:188`). A parent carrying `auth: { apiKey }` has already
+ * put its own `authorization` into those inherited options, so
+ * `child({ auth: { bearer } })` is silently ignored and the request goes out as
+ * the API key — verified, and the wrong identity is exactly the failure this
+ * whole module exists to prevent. Setting `headers.authorization` outright is
+ * what wins, because nothing downstream overwrites a header that is present.
+ *
+ * The cost of doing it this way: `child()` replaces the parent's `headers`
+ * object wholesale rather than merging key by key, so a custom header on the
+ * base client would not reach a bearer child. Nothing sets one today; a future
+ * caller that does has to merge them here.
  *
  * The alternatives were worse. Rebuilding the client from scratch each rotation
- * loses keep-alive and repeats the product check. Injecting the header per
- * request through a Proxy cannot work cleanly: the token is only available
- * asynchronously, while the 7.x client's methods return an abortable promise
- * synchronously, so cancellation would have to be faked.
+ * loses keep-alive. Injecting the header per request through a Proxy does work
+ * in 9.x, but the token is only available asynchronously while the client's
+ * methods are called synchronously, so every call would have to be deferred
+ * behind a promise the cancellation wrapper then has to reach through.
  */
 export function createClientSource(
   base: Client,
@@ -46,7 +56,10 @@ export function createClientSource(
 
     // Memoised on the token string: a child per rotation, not per call.
     if (!current || current.token !== token) {
-      current = { token, client: base.child({ auth: { bearer: token } }) };
+      current = {
+        token,
+        client: base.child({ headers: { authorization: `Bearer ${token}` } }),
+      };
     }
 
     return current.client;

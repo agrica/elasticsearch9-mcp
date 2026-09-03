@@ -38,14 +38,12 @@ export async function deleteIndex(
       return toolRefusal(refusal);
     }
 
-    const response = await esClient.indices.delete<
-      estypes.IndicesDeleteResponse
-    >({ index });
+    const response = await esClient.indices.delete({ index });
 
     return {
       content: [
         textFragment(
-          response.body.acknowledged
+          response.acknowledged
             ? `Index "${index}" deleted, with every document it held.`
             : `Delete request for "${index}" was not acknowledged. Check the cluster status.`
         ),
@@ -68,7 +66,7 @@ export async function deleteDocument(
     }
 
     // 404 is an answer here, not a failure: the document is already gone.
-    const response = await esClient.delete<estypes.DeleteResponse>(
+    const response = await esClient.delete(
       { index, id, refresh: true },
       { ignore: [404] }
     );
@@ -76,7 +74,7 @@ export async function deleteDocument(
     return {
       content: [
         textFragment(
-          response.body.result === "not_found"
+          response.result === "not_found"
             ? `Document "${id}" does not exist in "${index}"; nothing was deleted.`
             : `Document "${id}" deleted from "${index}".`
         ),
@@ -106,14 +104,14 @@ export async function deleteByQuery(
     // succeeding — and a model that retries then deletes against a moving
     // target. `reindex` already worked this way; the most dangerous tool did
     // not.
-    const response = await esClient.deleteByQuery<{ task?: string }>({
+    const response = await esClient.deleteByQuery({
       index,
       refresh: true,
       wait_for_completion: false,
-      body: { query },
+      query,
     });
 
-    const task = response.body.task;
+    const task = response.task;
 
     return {
       content: [

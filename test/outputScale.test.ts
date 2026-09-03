@@ -190,7 +190,7 @@ describe("output at cluster scale", () => {
   it("keeps search_logs under budget on 500 ECS events", async () => {
     const { client, mock } = createMockedClient();
     const hits = ecsLogHits(500);
-    capture(mock, { method: "POST", path: "/logs-app-*/_search" }, {
+    capture(mock, { method: "POST", path: "/logs-app-*" }, {
       took: 12,
       hits: { total: { value: 240_000, relation: "eq" }, hits },
     });
@@ -209,7 +209,7 @@ describe("output at cluster scale", () => {
     // Twenty, not a hundred: both results have to stay clear of the ceiling for
     // the comparison to measure the stack trace rather than the budget.
     const hits = ecsLogHits(20);
-    const route = { method: "POST", path: "/logs-app-*/_search" };
+    const route = { method: "POST", path: "/logs-app-*" };
 
     // The mock returns the same documents either way, so this measures what the
     // *rendering* costs — the request-side saving is asserted in
@@ -239,7 +239,7 @@ describe("output at cluster scale", () => {
       key: i,
       doc_count: i % 7,
     }));
-    capture(mock, { method: "POST", path: "/logs-app-*/_search" }, {
+    capture(mock, { method: "POST", path: "/logs-app-*" }, {
       took: 30,
       hits: { total: { value: 0, relation: "eq" }, hits: [] },
       aggregations: { over_time: { buckets } },

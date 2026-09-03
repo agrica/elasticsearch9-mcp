@@ -135,11 +135,11 @@ export async function createElasticsearchMcpServer(
   // staging both declared in one mcpServers block — can tell which is which
   // without reading the env of each entry.
   const server = new McpServer({
-    name: "mcp-server-elasticsearch7",
-    version: "0.4.1",
+    name: "mcp-server-elasticsearch9",
+    version: "0.5.0",
     title: validated.instanceLabel
-      ? `Elasticsearch 7.x — ${validated.instanceLabel}`
-      : "Elasticsearch 7.x",
+      ? `Elasticsearch 9.x — ${validated.instanceLabel}`
+      : "Elasticsearch 9.x",
   });
 
   registerDataTools(server, clientSource);

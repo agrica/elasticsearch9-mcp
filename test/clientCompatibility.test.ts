@@ -1,20 +1,28 @@
 import { describe, expect, it } from "vitest";
 import {
-  INFO_7_8_0,
+  INFO_9_1_0,
   createMockedClient,
 } from "./support/mockClient.js";
 import { capture, textOf } from "./support/mockClient.js";
 import { getClusterHealth } from "../src/tools/getClusterHealth.js";
 
 /**
- * The reason this project pins the 7.17 client. For a server older than 7.14
- * the client's product check reads `GET /` and validates the tagline and
- * build_flavor — there is no `x-elastic-product` header to rely on. An 8.x
- * client requires that header and sends `compatible-with=8` media types, so it
- * cannot talk to this cluster at all.
+ * The reason this project pins the 9.x client, and what that pin depends on.
+ *
+ * The 9.x product check is a response-header check: every response must carry
+ * `x-elastic-product: Elasticsearch`, which Elasticsearch emits from 7.14
+ * onward. It replaces the 7.x check, which read `GET /` and validated the
+ * `tagline` and `version.build_flavor` for servers older than that. The two are
+ * not interchangeable in either direction — a 9.x client cannot talk to a 7.x
+ * cluster, because it also negotiates `compatible-with=9` media types that a
+ * 7.x server rejects.
+ *
+ * So the first test is not a formality. It is the only place that fails if the
+ * header stops being honoured, and a failure there means every tool is
+ * unreachable rather than one being wrong.
  */
-describe("7.x cluster compatibility", () => {
-  it("accepts a cluster that reports itself as 7.8.0 with the default build flavor", async () => {
+describe("9.x cluster compatibility", () => {
+  it("accepts a cluster whose responses carry the product header", async () => {
     const { client, mock } = createMockedClient();
     capture(mock, { method: "GET", path: "/_cluster/health" }, {
       cluster_name: "logging-cluster",
@@ -29,13 +37,13 @@ describe("7.x cluster compatibility", () => {
       number_of_pending_tasks: 0,
     });
 
-    // Succeeding at all means the product check passed against a 7.8 payload.
+    // Succeeding at all means the product check passed.
     expect(textOf(await getClusterHealth(client))).toContain("Cluster Name: logging-cluster");
   });
 
   it("describes the target cluster the tests simulate", () => {
-    expect(INFO_7_8_0.version.number).toBe("7.8.0");
-    expect(INFO_7_8_0.version.build_flavor).toBe("default");
-    expect(INFO_7_8_0.tagline).toBe("You Know, for Search");
+    expect(INFO_9_1_0.version.number.startsWith("9.")).toBe(true);
+    expect(INFO_9_1_0.version.build_flavor).toBe("default");
+    expect(INFO_9_1_0.tagline).toBe("You Know, for Search");
   });
 });

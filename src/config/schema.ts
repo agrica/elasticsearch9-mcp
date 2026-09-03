@@ -141,7 +141,7 @@ export const ConfigSchema = z
       .positive()
       .default(30_000)
       .describe(
-        "Per-request timeout in milliseconds. The 7.x client's own default is 30000, which a legitimate aggregation over a year of daily indices exceeds routinely."
+        "Per-request timeout in milliseconds. The client's own default is 30000, which a legitimate aggregation over a year of daily indices exceeds routinely."
       ),
 
     maxRetries: z
@@ -238,7 +238,13 @@ export function createClientOptions(
   if (caCert) {
     try {
       const ca = fs.readFileSync(caCert);
-      clientOptions.ssl = { ca };
+      // `tls`, not `ssl`. The 9.x client has both names but they sit at
+      // different levels: `tls` on `ClientOptions` (client-wide, which is what
+      // this is) and `ssl` on `NodeOptions` (per node). The 7.x client called
+      // the client-wide one `ssl`, so the old name still type-checks against
+      // the wrong target — assigning it here would compile and then do nothing,
+      // leaving the CA unused and the connection unverified.
+      clientOptions.tls = { ca };
     } catch (error) {
       console.error(
         `Failed to read certificate file: ${

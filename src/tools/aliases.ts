@@ -1,4 +1,4 @@
-import { Client, estypes } from "@elastic/elasticsearch";
+import { Client } from "@elastic/elasticsearch";
 import { textFragment, toolError, type ToolResult } from "../toolResult.js";
 
 /**
@@ -11,11 +11,12 @@ export async function getAliases(
   index?: string
 ): Promise<ToolResult> {
   try {
-    const response = await esClient.indices.getAlias<
-      estypes.IndicesGetAliasResponse
-    >({ ...(index ? { index } : {}) }, { ignore: [404] });
+    const response = await esClient.indices.getAlias(
+      { ...(index ? { index } : {}) },
+      { ignore: [404] }
+    );
 
-    const entries = Object.entries(response.body).filter(
+    const entries = Object.entries(response).filter(
       ([, value]) => value && typeof value === "object" && "aliases" in value
     );
 

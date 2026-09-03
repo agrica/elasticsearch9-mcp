@@ -59,8 +59,8 @@ ENV NODE_ENV=production
 
 # `org.opencontainers.image.source` is what links the image to its repository
 # on GHCR; without it the package page shows up orphaned.
-LABEL org.opencontainers.image.source="https://github.com/agrica/elasticsearch7-mcp"
-LABEL org.opencontainers.image.description="MCP server exposing an Elasticsearch 7.x cluster over stdio"
+LABEL org.opencontainers.image.source="https://github.com/agrica/elasticsearch9-mcp"
+LABEL org.opencontainers.image.description="MCP server exposing an Elasticsearch 9.x cluster over stdio"
 LABEL org.opencontainers.image.licenses="MIT"
 
 RUN npm install -g pnpm@11.22.0

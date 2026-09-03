@@ -9,7 +9,7 @@ import {
   textOf,
 } from "./support/mockClient.js";
 
-const ROUTE = { method: ["GET", "POST"], path: "/logs-app-*/_field_caps" };
+const ROUTE = { method: ["GET", "POST"], path: "/logs-app-*" };
 
 describe("fieldCaps", () => {
   it("asks for every field unless told otherwise", async () => {
@@ -18,7 +18,9 @@ describe("fieldCaps", () => {
 
     await fieldCaps(client, "logs-app-*");
 
-    expect(firstRequest(captured).querystring["fields"]).toBe("*");
+    // `fields` travels in the body, not the querystring: it is accepted in
+    // both and the generated client fills the body first.
+    expect(firstRequest(captured).body.fields).toBe("*");
   });
 
   it("passes a field pattern through", async () => {
@@ -27,7 +29,7 @@ describe("fieldCaps", () => {
 
     await fieldCaps(client, "logs-app-*", "log.*");
 
-    expect(firstRequest(captured).querystring["fields"]).toBe("log.*");
+    expect(firstRequest(captured).body.fields).toBe("log.*");
   });
 
   it("lists each field with what can be done to it", async () => {

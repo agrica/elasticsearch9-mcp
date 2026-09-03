@@ -1,6 +1,6 @@
 #!/usr/bin/env node
 /**
- * Smoke test against a real Elasticsearch 7.x cluster.
+ * Smoke test against a real Elasticsearch 9.x cluster.
  *
  * The unit suite mocks Elasticsearch, so it cannot prove the tools work against
  * a real server; this script does. It exercises the very same tool functions the
@@ -19,7 +19,7 @@
  *
  * The environment flags (ES_ADMIN_TOOLS, ES_ALLOW_DESTRUCTIVE) gate MCP
  * *registration*, not the functions themselves, so this script calls them
- * directly regardless: what it verifies is that the API calls work on a 7.x
+ * directly regardless: what it verifies is that the API calls work on a 9.x
  * server, which is independent of what a given deployment chooses to expose.
  *
  * Tool functions never throw: a failure comes back as a result carrying
@@ -206,12 +206,13 @@ try {
 
 console.log(`Cible : ${JSON.stringify(config.urls)}`);
 
-// Proves the 7.17 client's product check accepted this cluster — without it,
-// every call below would fail identically and the cause would be invisible.
+// Proves the client accepted this cluster as Elasticsearch: the 9.x product
+// check reads the `x-elastic-product` response header, and a cluster that does
+// not send it makes every call below fail identically, with the cause invisible.
 try {
   const info = await esClient.info();
   console.log(
-    `Cluster : ${info.body.cluster_name} — Elasticsearch ${info.body.version.number} (${info.body.version.build_flavor})`
+    `Cluster : ${info.cluster_name} — Elasticsearch ${info.version.number} (${info.version.build_flavor})`
   );
 } catch (error) {
   console.error(

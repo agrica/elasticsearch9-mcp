@@ -1,4 +1,4 @@
-import { Client, estypes } from "@elastic/elasticsearch";
+import { Client } from "@elastic/elasticsearch";
 import { textFragment, toolError, type ToolResult } from "../toolResult.js";
 import { budgeted, fitRecords } from "../outputBudget.js";
 import { flattenFields } from "./mappingFields.js";
@@ -22,15 +22,11 @@ export async function getMappings(
   index: string
 ): Promise<ToolResult> {
   try {
-    const mappingResponse = await esClient.indices.getMapping<
-      estypes.IndicesGetMappingResponse
-    >({
-      index,
-    });
+    const mappingResponse = await esClient.indices.getMapping({ index });
 
-    const mappings = mappingResponse.body[index]?.mappings ?? {};
+    const mappings = mappingResponse[index]?.mappings ?? {};
     const fields = flattenFields(mappings.properties);
-    const found = mappingResponse.body[index] !== undefined;
+    const found = mappingResponse[index] !== undefined;
 
     const lines = fields
       .map((field) => `  ${field.path}: ${field.type}`)

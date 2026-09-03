@@ -134,18 +134,20 @@ describe("createClientOptions", () => {
     ).toThrow();
   });
 
-  it("reads a CA certificate into the `ssl` option — the 7.x name, not `tls`", () => {
-    // Regression test: the 8.x client called this option `tls`, so keeping that
-    // name here would silently disable certificate verification.
+  it("reads a CA certificate into the `tls` option — the client-wide name, not `ssl`", () => {
+    // Regression test, now pointing the other way than it did under the
+    // 7.x client. The 9.x client has both names, at different levels: `tls`
+    // on ClientOptions, `ssl` on NodeOptions. Setting `ssl` here would
+    // type-check against neither and leave the certificate unused.
     const dir = mkdtempSync(join(tmpdir(), "es-mcp-ca-"));
     const caPath = join(dir, "ca.crt");
     writeFileSync(caPath, "-----BEGIN CERTIFICATE-----\nnot a real cert\n");
 
     const options = createClientOptions({ urls: ["https://a:9200"], caCert: caPath });
 
-    expect(options.ssl?.ca).toBeInstanceOf(Buffer);
-    expect(String(options.ssl?.ca)).toContain("BEGIN CERTIFICATE");
-    expect(options).not.toHaveProperty("tls");
+    expect(options.tls?.ca).toBeInstanceOf(Buffer);
+    expect(String(options.tls?.ca)).toContain("BEGIN CERTIFICATE");
+    expect(options).not.toHaveProperty("ssl");
   });
 
   it("survives an unreadable certificate path rather than crashing the server", () => {
@@ -154,7 +156,7 @@ describe("createClientOptions", () => {
       caCert: join(tmpdir(), "definitely-absent-ca.crt"),
     });
 
-    expect(options.ssl).toBeUndefined();
+    expect(options.tls).toBeUndefined();
     expect(options.nodes).toEqual(["https://a:9200"]);
   });
 

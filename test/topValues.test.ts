@@ -12,7 +12,7 @@ import {
 } from "./support/mockClient.js";
 
 const PATTERN = "logs-app-*";
-const ROUTE = { method: "POST", path: "/logs-app-*/_search" };
+const ROUTE = { method: "POST", path: "/logs-app-*" };
 
 function values(entries: [string, number][], other = 0, total?: number) {
   const sum = entries.reduce((accumulator, [, count]) => accumulator + count, 0);

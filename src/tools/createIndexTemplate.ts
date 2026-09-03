@@ -10,7 +10,13 @@ export async function createIndexTemplate(
   version?: number
 ): Promise<ToolResult> {
   try {
-    const body: NonNullable<estypes.IndicesPutIndexTemplateRequest["body"]> = {
+    // Typing the request means a misspelt key fails to compile rather than at
+    // the cluster.
+    const request: Omit<
+      estypes.IndicesPutIndexTemplateRequest,
+      "body" | "querystring"
+    > = {
+      name,
       index_patterns: indexPatterns,
       template: {
         settings: template.settings || {},
@@ -20,26 +26,21 @@ export async function createIndexTemplate(
     };
 
     if (priority !== undefined) {
-      body.priority = priority;
+      request.priority = priority;
     }
 
     if (version !== undefined) {
-      body.version = version;
+      request.version = version;
     }
 
-    const response = await esClient.indices.putIndexTemplate<
-      estypes.IndicesPutIndexTemplateResponse
-    >({
-      name,
-      body,
-    });
+    const response = await esClient.indices.putIndexTemplate(request);
 
     return {
       content: [
         textFragment(`Index template "${name}" created successfully.`),
         textFragment(`Index patterns: ${indexPatterns.join(", ")}`),
         textFragment(
-          response.body.acknowledged
+          response.acknowledged
             ? "Template was acknowledged by the cluster."
             : "Template was not acknowledged. Check cluster status."
         ),
@@ -62,12 +63,14 @@ export async function getIndexTemplate(
 
     // Elasticsearch answers a missing named template with 404. Tolerating it
     // turns that into the "no template found" message below instead of an
-    // `Error:` fragment — the body then carries no templates, hence Partial.
-    const response = await esClient.indices.getIndexTemplate<
-      Partial<estypes.IndicesGetIndexTemplateResponse>
-    >(params, { ignore: [404] });
+    // `Error:` fragment. The cast is what keeps that honest: on the tolerated
+    // 404 the cluster returns an error document, so `index_templates` is absent
+    // at runtime while the generated type declares it required.
+    const response = (await esClient.indices.getIndexTemplate(params, {
+      ignore: [404],
+    })) as Partial<estypes.IndicesGetIndexTemplateResponse>;
 
-    const templates = response.body.index_templates ?? [];
+    const templates = response.index_templates ?? [];
     const content: ToolResult["content"] = templates.map((template) => {
       const patterns = template.index_template.index_patterns || [];
       const version = template.index_template.version || "Not specified";
@@ -103,16 +106,12 @@ export async function deleteIndexTemplate(
   name: string
 ): Promise<ToolResult> {
   try {
-    const response = await esClient.indices.deleteIndexTemplate<
-      estypes.AcknowledgedResponseBase
-    >({
-      name,
-    });
+    const response = await esClient.indices.deleteIndexTemplate({ name });
 
     return {
       content: [
         textFragment(
-          response.body.acknowledged
+          response.acknowledged
             ? `Index template "${name}" deleted successfully.`
             : `Index template delete request sent, but not acknowledged. Check cluster status.`
         ),

@@ -279,7 +279,7 @@ describe("cluster_info", () => {
 
     const text = textOf(await getClusterInfo(client));
 
-    expect(text).toContain("7.8.0 (default)");
+    expect(text).toContain("9.1.0 (default)");
     expect(text).toContain("logging-cluster");
   });
 });

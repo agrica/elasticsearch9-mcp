@@ -1,12 +1,11 @@
 import type { Client } from "@elastic/elasticsearch";
-import { abortable } from "./abortable.js";
 
 /**
  * A view of the Elasticsearch client whose requests are aborted when the MCP
  * client cancels the call.
  *
  * Binding cancellation to the *client* rather than threading an `AbortSignal`
- * through every tool is deliberate. There are twenty-six tool functions, and
+ * through every tool is deliberate. There are forty-three tool functions, and
  * `src/server.ts` re-exports all of them as this package's library surface:
  * adding a trailing `signal` parameter to each would change every public
  * signature, every test call and `scripts/smoke.mjs`, to express one thing —
@@ -16,6 +15,15 @@ import { abortable } from "./abortable.js";
  * The consequence to know: a tool reached through this wrapper cancels, and a
  * tool handed the bare client does not. The register modules are the only place
  * that decides, which is why the wrapping happens there and nowhere else.
+ *
+ * What the 9.x client changed is the mechanism, not the boundary. The 7.x client
+ * had no `signal` option, so cancellation meant calling `.abort()` on the
+ * promise it returned and the wrapper had to intercept the *return value*. In
+ * 9.x `TransportRequestOptions.signal` is a supported option, so the wrapper
+ * intercepts the *arguments* instead. Transport rechecks `signal.aborted` before
+ * every attempt and forwards the signal to the connection, so an
+ * already-cancelled call never opens a socket and a retry cannot outlive the
+ * cancellation — none of which this module has to implement.
  */
 export function withCancellation(client: Client, signal: AbortSignal): Client {
   return wrap(client, signal, 0) as Client;
@@ -24,7 +32,7 @@ export function withCancellation(client: Client, signal: AbortSignal): Client {
 /**
  * The one property a wrapper answers itself: the client it stands in front of.
  */
-const TARGET = Symbol("elasticsearch7-mcp.proxyTarget");
+const TARGET = Symbol("elasticsearch9-mcp.proxyTarget");
 
 /**
  * Recover the client behind a wrapper, or return a bare client unchanged.
@@ -46,16 +54,36 @@ export function unwrapClient(client: Client): Client {
   return (target as Client | undefined) ?? client;
 }
 
-/** A promise from a 7.x client call: awaitable, and abortable mid-flight. */
-function isAbortable(value: unknown): value is Promise<unknown> & {
-  abort: () => void;
-} {
-  return (
-    typeof value === "object" &&
-    value !== null &&
-    typeof (value as { then?: unknown }).then === "function" &&
-    typeof (value as { abort?: unknown }).abort === "function"
-  );
+/**
+ * Client methods that are not API calls and must be handed their arguments
+ * untouched.
+ *
+ * Every generated API method has the shape `(params?, options?)`, so merging a
+ * signal into the second argument is always right for them. These two do not:
+ * `child` takes `ClientOptions` and `close` takes nothing. JavaScript would
+ * discard the extra argument silently, which is exactly why they are named here
+ * — a wrapper that happens to be harmless is one refactor away from not being.
+ */
+const NOT_A_REQUEST = new Set(["child", "close"]);
+
+/**
+ * Merge the signal into a call's options argument.
+ *
+ * Merging rather than replacing is load-bearing. Four tools pass
+ * `{ ignore: [404] }` as their options — `get_document`, `list_aliases`,
+ * `get_index_template` and one destructive path — and for them a 404 is an
+ * answer rather than a failure. An options object *set* here instead of merged
+ * would drop that, turning "document not found" into an `Error:` fragment: a
+ * cancellation wrapper silently changing what a missing document means.
+ *
+ * A caller-supplied `signal` wins, for the same reason a caller-supplied
+ * `highlight` block wins in `search`: the explicit argument is the one that was
+ * meant. No tool passes one today; the rule is here so that one can.
+ */
+function withSignal(args: unknown[], signal: AbortSignal): unknown[] {
+  const [params, options, ...rest] = args;
+  const merged = { signal, ...(options as object | undefined) };
+  return [params, merged, ...rest];
 }
 
 function wrap<T extends object>(target: T, signal: AbortSignal, depth: number): T {
@@ -70,12 +98,16 @@ function wrap<T extends object>(target: T, signal: AbortSignal, depth: number): 
       const value = Reflect.get(obj, property);
 
       if (typeof value === "function") {
-        return (...args: unknown[]) => {
-          const result = (value as (...a: unknown[]) => unknown).apply(obj, args);
-          // Not every method returns a request: `close()` yields a plain
-          // promise, with nothing to abort.
-          return isAbortable(result) ? abortable(result, signal) : result;
-        };
+        if (typeof property === "string" && NOT_A_REQUEST.has(property)) {
+          return (...args: unknown[]) =>
+            (value as (...a: unknown[]) => unknown).apply(obj, args);
+        }
+
+        return (...args: unknown[]) =>
+          (value as (...a: unknown[]) => unknown).apply(
+            obj,
+            withSignal(args, signal)
+          );
       }
 
       // The API lives in namespaces — indices, cat, cluster, tasks — so the

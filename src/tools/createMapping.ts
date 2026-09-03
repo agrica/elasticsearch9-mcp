@@ -7,17 +7,16 @@ export async function createMapping(
   mappings: estypes.MappingTypeMapping
 ): Promise<ToolResult> {
   try {
-    // The 7.x client casts HEAD responses to a boolean, so a missing index
-    // yields `false` here instead of throwing on the 404.
-    const indexExists = await esClient.indices.exists<boolean>({ index });
+    // `IndicesExistsResponse` is `boolean`, so a missing index yields `false`
+    // here instead of throwing on the 404. The 7.x client needed an explicit
+    // `<boolean>` generic to say this — without it the response typed as a
+    // record, which is always truthy. In 9.x the API declares it.
+    const indexExists = await esClient.indices.exists({ index });
 
     const content: ToolResult["content"] = [];
 
-    if (!indexExists.body) {
-      await esClient.indices.create({
-        index,
-        body: { mappings },
-      });
+    if (!indexExists) {
+      await esClient.indices.create({ index, mappings });
 
       content.push(
         textFragment(
@@ -25,11 +24,9 @@ export async function createMapping(
         )
       );
     } else {
-      // putMapping takes the mapping as the body itself, not wrapped.
-      await esClient.indices.putMapping({
-        index,
-        body: mappings,
-      });
+      // putMapping spreads the mapping's own fields — `properties`, `dynamic`
+      // and the rest — alongside `index`, rather than nesting them.
+      await esClient.indices.putMapping({ index, ...mappings });
 
       content.push(textFragment(`Updated mapping for index "${index}".`));
     }
@@ -38,11 +35,9 @@ export async function createMapping(
     // concrete index names, so this is absent when `index` is an alias, a
     // wildcard or date math — the write above still succeeded, and reporting it
     // as a failure would be wrong.
-    const updatedMappings = await esClient.indices.getMapping<
-      estypes.IndicesGetMappingResponse
-    >({ index });
+    const updatedMappings = await esClient.indices.getMapping({ index });
 
-    const currentMapping = updatedMappings.body[index]?.mappings;
+    const currentMapping = updatedMappings[index]?.mappings;
 
     content.push(
       textFragment(

@@ -4,8 +4,21 @@ import { budgeted } from "../outputBudget.js";
 import { unwrapClient } from "../cancellable.js";
 import { textFieldPaths } from "./mappingFields.js";
 
-/** A search body: query DSL plus paging, sorting and highlighting. */
-export type SearchBody = NonNullable<estypes.SearchRequest["body"]>;
+/**
+ * A search body: query DSL plus paging, sorting and highlighting.
+ *
+ * Derived from the request type with the routing keys removed, rather than from
+ * `SearchRequest["body"]` as it was under the 7.x client. In 9.x that key still
+ * exists but means the opposite thing — a raw escape hatch whose every known
+ * field is typed `never` — so the old alias now describes precisely what this
+ * type must not be. `body` and `querystring` are excluded for the same reason:
+ * this server sends the DSL as top-level fields, and keeping those two out of
+ * the type is what lets the compiler enforce it rather than a convention.
+ */
+export type SearchBody = Omit<
+  estypes.SearchRequest,
+  "index" | "body" | "querystring"
+>;
 
 /**
  * The largest `size` this tool will pass through.
@@ -51,17 +64,15 @@ async function highlightFieldsFor(
   const cached = perIndex.get(index);
   if (cached) return cached;
 
-  const mappingResponse = await esClient.indices.getMapping<
-    estypes.IndicesGetMappingResponse
-  >({ index });
+  const mappingResponse = await esClient.indices.getMapping({ index });
 
   // `index` may be an alias or a wildcard, and then the response is keyed by
-  // the concrete indices it resolved to, so `body[index]` is absent — which is
-  // how the old lookup silently returned no fields for exactly the callers most
-  // likely to want them. Take the union: a field that is `text` in any matched
-  // index is worth highlighting.
+  // the concrete indices it resolved to, so a `[index]` lookup is absent —
+  // which is how the old version silently returned no fields for exactly the
+  // callers most likely to want them. Take the union: a field that is `text` in
+  // any matched index is worth highlighting.
   const fields: HighlightFields = {};
-  for (const entry of Object.values(mappingResponse.body)) {
+  for (const entry of Object.values(mappingResponse)) {
     for (const path of textFieldPaths(entry?.mappings?.properties)) {
       fields[path] = {};
     }
@@ -77,7 +88,6 @@ export async function search(
   queryBody: SearchBody
 ): Promise<ToolResult> {
   try {
-    // The 7.x client expects the query DSL nested under `body`.
     const searchBody: SearchBody = { ...queryBody };
 
     const requestedSize = queryBody.size;
@@ -103,15 +113,17 @@ export async function search(
       }
     }
 
-    const result = await esClient.search<
-      estypes.SearchResponse<Record<string, unknown>>
-    >({
+    // The generic is the *document* type in 9.x, where the 7.x client took the
+    // whole response type. Passing `SearchResponse<…>` here would still compile
+    // and would type every `_source` as a search response — the one part of this
+    // migration the compiler cannot catch for you.
+    const result = await esClient.search<Record<string, unknown>>({
       index,
-      body: searchBody,
+      ...searchBody,
     });
 
     const from = queryBody.from ?? 0;
-    const { hits, aggregations } = result.body;
+    const { hits, aggregations } = result;
     const total =
       typeof hits.total === "number" ? hits.total : hits.total?.value ?? 0;
 

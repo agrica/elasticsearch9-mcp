@@ -11,17 +11,17 @@ export async function count(
   query?: estypes.QueryDslQueryContainer
 ): Promise<ToolResult> {
   try {
-    const response = await esClient.count<estypes.CountResponse>({
+    const response = await esClient.count({
       index,
-      ...(query ? { body: { query } } : {}),
+      ...(query ? { query } : {}),
     });
 
     return {
       content: [
         textFragment(
           query
-            ? `${response.body.count} documents match the query in "${index}".`
-            : `${response.body.count} documents in "${index}".`
+            ? `${response.count} documents match the query in "${index}".`
+            : `${response.count} documents in "${index}".`
         ),
       ],
     };
