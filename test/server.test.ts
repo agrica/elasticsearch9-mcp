@@ -58,6 +58,8 @@ const DESTRUCTIVE_TOOLS = [
   "delete_index_template",
 ];
 
+const ESQL_TOOLS = ["esql_query"];
+
 async function connectedClient(
   flags: Partial<Omit<ElasticsearchConfigInput, "urls">> = {}
 ) {
@@ -109,12 +111,14 @@ describe("MCP server registration", () => {
   });
 
   it("declares an output schema on the tabular tools and nowhere else", async () => {
-    // Four, not twenty-six: an output schema is paid for in every session's
+    // Five, not twenty-six: an output schema is paid for in every session's
     // `tools/list`, and earns it only where a caller would otherwise parse
-    // prose. This is also the guard for the pairing — the SDK rejects a
-    // successful result that has a schema but no structured payload, so a
-    // schema added here without one in the tool is a runtime protocol error.
-    const { client } = await connectedClient({ adminTools: true });
+    // prose. The fifth is esql_query, whose result is a typed table by
+    // construction, and whose cost is paid only behind its own flag. This is
+    // also the guard for the pairing — the SDK rejects a successful result that
+    // has a schema but no structured payload, so a schema added here without
+    // one in the tool is a runtime protocol error.
+    const { client } = await connectedClient({ adminTools: true, esqlTools: true });
 
     const { tools } = await client.listTools();
     const structured = tools
@@ -123,6 +127,7 @@ describe("MCP server registration", () => {
       .sort();
 
     expect(structured).toEqual([
+      "esql_query",
       "get_index_settings",
       "get_mappings",
       "list_indices",
@@ -275,11 +280,16 @@ describe("MCP server registration", () => {
       allowDestructive: true,
       ecsTools: true,
       ecsIndexPattern: "logs-app-*",
+      esqlTools: true,
     });
     const { tools } = await client.listTools();
 
     expect(tools).toHaveLength(
-      DATA_TOOLS.length + ADMIN_TOOLS.length + ECS_TOOLS.length + DESTRUCTIVE_TOOLS.length
+      DATA_TOOLS.length +
+        ADMIN_TOOLS.length +
+        ECS_TOOLS.length +
+        DESTRUCTIVE_TOOLS.length +
+        ESQL_TOOLS.length
     );
     const HINTS = ["readOnlyHint", "destructiveHint", "idempotentHint", "openWorldHint"] as const;
     for (const tool of tools) {
@@ -436,6 +446,45 @@ describe("MCP server registration", () => {
     const names = (await client.listTools()).tools.map((tool) => tool.name).sort();
 
     expect(names).toEqual([...DATA_TOOLS, ...ECS_TOOLS].sort());
+    await client.close();
+  });
+
+  it("hides the ES|QL tool unless ES_ESQL_TOOLS is on", async () => {
+    const { client } = await connectedClient();
+
+    const { tools } = await client.listTools();
+    const names = tools.map((tool) => tool.name);
+
+    for (const tool of ESQL_TOOLS) {
+      expect(names, `${tool} must not be registered by default`).not.toContain(tool);
+    }
+    await client.close();
+  });
+
+  it("registers the ES|QL tool when the flag is on", async () => {
+    const { client } = await connectedClient({ esqlTools: true });
+
+    const names = (await client.listTools()).tools.map((tool) => tool.name).sort();
+
+    expect(names).toEqual([...DATA_TOOLS, ...ESQL_TOOLS].sort());
+    await client.close();
+  });
+
+  it("tells the caller what it cannot infer about ES|QL", async () => {
+    // These four claims are measured, and a caller gets each of them wrong
+    // unprompted: that no ES|QL command writes, that FROM reaches a data stream
+    // by its logical name, that there is no highlighting, and that a missing
+    // LIMIT caps the answer at 1000 rows while reporting itself complete.
+    const { client } = await connectedClient({ esqlTools: true });
+
+    const { tools } = await client.listTools();
+    const esql = tools.find((tool) => tool.name === "esql_query");
+
+    expect(esql?.description).toContain("Read-only");
+    expect(esql?.description).toContain("data stream");
+    expect(esql?.description).toContain("1000");
+    expect(esql?.description).toContain("highlight");
+
     await client.close();
   });
 

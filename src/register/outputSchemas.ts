@@ -1,9 +1,9 @@
 import { z } from "zod";
 
 /**
- * The output schemas of the four tools whose answer is genuinely tabular.
+ * The output schemas of the five tools whose answer is genuinely tabular.
  *
- * Four, not twenty-six. An `outputSchema` is paid for on every session, in the
+ * Five, not twenty-six. An `outputSchema` is paid for on every session, in the
  * `tools/list` payload, and earns that only where a caller would otherwise parse
  * prose: rows of indices, rows of shards, an index's settings, an index's
  * fields. `search` hits are documents of arbitrary shape, `bulk` returns a
@@ -71,4 +71,26 @@ export const GET_MAPPINGS_OUTPUT = {
   omitted: z.number(),
   // Dotted paths, so a nested field is addressable as the query DSL wants it.
   fields: z.array(z.object({ path: z.string(), type: z.string() })),
+};
+
+/**
+ * The fifth, and a deliberate exception to the rule stated above.
+ *
+ * That rule says a schema earns its bytes only where a caller would otherwise
+ * parse prose — and an ES|QL result is a typed table, `columns` naming a type
+ * per column and `values` carrying rows, which is the case the rule was written
+ * for rather than against. Unlike `search` hits, whose shape is whatever the
+ * documents happen to be, this shape is fixed by the API. Its cost is also paid
+ * only when ES_ESQL_TOOLS is set.
+ *
+ * A cell is `z.any()` because it genuinely can be a string, a number, a
+ * boolean, null, or an array of those — a multi-valued field arrives as an
+ * array, whatever the client's own types say.
+ */
+export const ESQL_QUERY_OUTPUT = {
+  total: z.number(),
+  returned: z.number(),
+  omitted: z.number(),
+  columns: z.array(z.object({ name: z.string(), type: z.string() })),
+  rows: z.array(z.array(z.any())),
 };

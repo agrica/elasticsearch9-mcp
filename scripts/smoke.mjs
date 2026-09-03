@@ -67,6 +67,7 @@ import {
   deleteIndex,
   deleteDocument,
   deleteByQuery,
+  esqlQuery,
 } from "../dist/src/server.js";
 import {
   createClientSource,
@@ -295,6 +296,16 @@ if (ecsPattern) {
     skip(tool, "ES_ECS_INDEX_PATTERN is not set");
   }
 }
+
+// ES|QL, read-only whatever the flags say: no command in the language writes.
+// `FROM *,-.*` excludes system and backing indices — this script runs against
+// production clusters by design, and `FROM *` there sweeps security and system
+// indices whose field types ES|QL may not support and whose contents the
+// caller's credentials may not permit. A LIMIT is the smallest query that
+// proves the endpoint answers and the renderer handles a real table.
+await check("esql_query (FROM *,-.*)", () =>
+  esqlQuery(esClient, "FROM *,-.* | STATS n = COUNT(*) | LIMIT 1")
+);
 
 // Diagnostics: read-only, so they run against any cluster including production.
 await check("get_aliases", () => getAliases(esClient));

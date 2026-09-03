@@ -42,6 +42,7 @@ import { logHistogram } from "../src/tools/ecs/logHistogram.js";
 import { errorSummary } from "../src/tools/ecs/errorSummary.js";
 import { topValues } from "../src/tools/ecs/topValues.js";
 import { traceRequest } from "../src/tools/ecs/traceRequest.js";
+import { esqlQuery } from "../src/tools/esql.js";
 import {
   capture,
   createMockedClient,
@@ -67,6 +68,7 @@ const TOOLS: [name: string, invoke: (client: Client) => Promise<ToolResult>][] =
   ["error_summary", (c) => errorSummary(c, "logs-*", {})],
   ["top_values", (c) => topValues(c, "logs-*", "log.level", {})],
   ["trace_request", (c) => traceRequest(c, "logs-*", "abc123", {})],
+  ["esql_query", (c) => esqlQuery(c, "FROM logs-* | LIMIT 1")],
   ["elasticsearch_health", (c) => getClusterHealth(c, true)],
   ["create_index", (c) => createIndex(c, "logs", { number_of_shards: 1 })],
   ["create_mapping", (c) => createMapping(c, "logs", { properties: {} })],

@@ -12,6 +12,7 @@ import { registerDataTools } from "./register/dataTools.js";
 import { registerAdminTools } from "./register/adminTools.js";
 import { registerDestructiveTools } from "./register/destructiveTools.js";
 import { registerEcsTools } from "./register/ecsTools.js";
+import { registerEsqlTools } from "./register/esqlTools.js";
 
 import { listIndices } from "./tools/listIndices.js";
 import { getMappings } from "./tools/getMappings.js";
@@ -54,6 +55,7 @@ import { logHistogram } from "./tools/ecs/logHistogram.js";
 import { errorSummary } from "./tools/ecs/errorSummary.js";
 import { topValues } from "./tools/ecs/topValues.js";
 import { traceRequest } from "./tools/ecs/traceRequest.js";
+import { esqlQuery } from "./tools/esql.js";
 
 export {
   listIndices,
@@ -90,6 +92,7 @@ export {
   errorSummary,
   topValues,
   traceRequest,
+  esqlQuery,
 };
 
 export {
@@ -97,6 +100,7 @@ export {
   registerAdminTools,
   registerDestructiveTools,
   registerEcsTools,
+  registerEsqlTools,
 };
 
 // The authentication surface, exported for the same reason as the tools: a
@@ -159,6 +163,13 @@ export async function createElasticsearchMcpServer(
     registerEcsTools(server, clientSource, validated.ecsIndexPattern);
   }
 
+  // Read-only, so this gate is about context cost rather than safety: the tool
+  // assumes the calling model knows ES|QL, and its schema is paid for in every
+  // session that enables it.
+  if (validated.esqlTools) {
+    registerEsqlTools(server, clientSource);
+  }
+
   // stderr, never stdout: stdout carries the MCP protocol. An operator needs to
   // be able to tell which sets are live without calling tools/list.
   console.error(
@@ -207,7 +218,7 @@ export async function createElasticsearchMcpServer(
       validated.ecsTools
         ? `ON (${validated.ecsIndexPattern})`
         : "OFF (set ES_ECS_TOOLS=true)"
-    }`
+    } | ES|QL ${validated.esqlTools ? "ON" : "OFF (set ES_ESQL_TOOLS=true)"}`
   );
 
   return server;

@@ -1,6 +1,7 @@
 import { describe, expect, it } from "vitest";
 import { z } from "zod";
 import {
+  ESQL_QUERY_OUTPUT,
   GET_INDEX_SETTINGS_OUTPUT,
   GET_MAPPINGS_OUTPUT,
   LIST_INDICES_OUTPUT,
@@ -10,6 +11,7 @@ import { listIndices } from "../src/tools/listIndices.js";
 import { listShards } from "../src/tools/diagnostics.js";
 import { getIndexSettings } from "../src/tools/settings.js";
 import { getMappings } from "../src/tools/getMappings.js";
+import { esqlQuery } from "../src/tools/esql.js";
 import { capture, createMockedClient } from "./support/mockClient.js";
 
 /**
@@ -106,5 +108,24 @@ describe("structured output matches the declared schema", () => {
       GET_MAPPINGS_OUTPUT,
       (await getMappings(client, "logs")).structuredContent
     );
+  });
+
+  it("esql_query", async () => {
+    const { client, mock } = createMockedClient();
+    capture(mock, { method: "POST", path: "/_query" }, {
+      took: 4,
+      is_partial: false,
+      columns: [
+        { name: "service.name", type: "keyword" },
+        { name: "n", type: "long" },
+      ],
+      // A null and a multi-valued cell in the fixture on purpose: both occur,
+      // and both have to satisfy the declared schema.
+      values: [["checkout", 12], [null, 3], [["a", "b"], 1]],
+    });
+
+    const result = await esqlQuery(client, "FROM logs-* | STATS n = COUNT(*) BY service.name");
+
+    validate(ESQL_QUERY_OUTPUT, result.structuredContent);
   });
 });
