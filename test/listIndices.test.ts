@@ -4,6 +4,7 @@ import { DEFAULT_MAX_RESULT_BYTES, setResultBudget } from "../src/outputBudget.j
 import {
   capture,
   createMockedClient,
+  failRouteWith,
   firstRequest,
   hasErrorFragment,
   textOf,
@@ -197,6 +198,80 @@ describe("listIndices", () => {
 
       expect(result.isError).toBeUndefined();
       expect(textOf(result)).toContain("logs-legacy-2026.08");
+      // A 404 is silent: it means "there are none", which is distinct from the
+      // degraded path below and must not carry its notice.
+      expect(textOf(result)).not.toContain("could not be listed");
+    });
+
+    it("still lists indices when the data stream call is forbidden", async () => {
+      // `_cat/indices` needs `monitor`; listing data streams needs
+      // `view_index_metadata`. An API key provisioned for read-only exploration
+      // can hold the first and not the second, and before this the whole tool
+      // returned one `Error:` fragment — an always-on tool losing all function
+      // because an optional enrichment failed. 403, not 404: a 404 is still
+      // "there are none" and stays silent.
+      const { client, mock } = createMockedClient();
+      capture(mock, CAT_ROUTE, CAT_ROWS);
+      // `root_cause` included on purpose: that is the nesting the reason
+      // actually arrives in, and `ResponseError.message` carries only the error
+      // type without it — so a fixture that omitted it would prove the notice
+      // names a reason when it does not.
+      failRouteWith(mock, DS_ROUTE, 403, {
+        type: "security_exception",
+        reason: "action [indices:admin/data_stream/get] is unauthorized",
+        rootCause: {
+          type: "security_exception",
+          reason:
+            "action [indices:admin/data_stream/get] is unauthorized for API key",
+        },
+      });
+
+      const result = await listIndices(client, "logs-*");
+      const text = textOf(result);
+
+      expect(result.isError).toBeUndefined();
+      expect(hasErrorFragment(result)).toBe(false);
+      // The indices are the answer the caller had before this branch, and they
+      // are still here.
+      expect(text).toContain("logs-legacy-2026.08");
+      expect(text).toContain(".ds-logs-app-2026.09.03-000001");
+      // And the degradation is announced: silence would have a model conclude
+      // there are no data streams, which is a wrong answer rather than a
+      // partial one.
+      expect(text).toContain("Data streams could not be listed");
+      expect(text).toContain("unauthorized");
+      expect(text).toContain("view_index_metadata");
+    });
+
+    it("keeps the degradation notice when the budget is too tight for detail", async () => {
+      // The notice is a summary fragment, so the budget cannot trim it. A hint
+      // in the detail would be the first thing dropped on exactly the large
+      // cluster where it matters most.
+      const { client, mock } = createMockedClient();
+      capture(
+        mock,
+        CAT_ROUTE,
+        Array.from({ length: 400 }, (_, i) => ({
+          index: `logs-2026.08.${i}`,
+          health: "green",
+          status: "open",
+          "docs.count": "10",
+          "store.size": "100",
+        }))
+      );
+      failRouteWith(mock, DS_ROUTE, 403, {
+        type: "security_exception",
+        reason: "action [indices:admin/data_stream/get] is unauthorized",
+      });
+
+      setResultBudget(2000);
+      try {
+        expect(textOf(await listIndices(client, "logs-*"))).toContain(
+          "Data streams could not be listed"
+        );
+      } finally {
+        setResultBudget(DEFAULT_MAX_RESULT_BYTES);
+      }
     });
 
     it("fits data streams against the budget too, and announces a cut", async () => {

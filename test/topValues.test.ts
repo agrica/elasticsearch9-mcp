@@ -156,7 +156,7 @@ describe("topValues on a field that is not a category", () => {
   it("warns when nearly every event has its own value", async () => {
     const { client, mock } = createMockedClient();
     const nearlyUnique: [string, number][] = Array.from(
-      { length: 90 },
+      { length: 200 },
       (_, i) => [`message number ${i}`, 1]
     );
     capture(mock, ROUTE, table(nearlyUnique));
@@ -168,12 +168,56 @@ describe("topValues on a field that is not a category", () => {
   });
 
   it("stays quiet on a field that really is a category", async () => {
+    // Twenty values over four hundred events: `distinct > size` is satisfied,
+    // so it is the 0.5 ratio that has to do the suppressing. The fixture this
+    // replaced had two distinct values against a size of ten, where
+    // `distinct > size` alone kept the warning away and the ratio was never
+    // reached at all.
     const { client, mock } = createMockedClient();
-    capture(mock, ROUTE, table([["INFO", 750], ["ERROR", 250]]));
+    const category: [string, number][] = Array.from(
+      { length: 20 },
+      (_, i) => [`service-${i}`, 20]
+    );
+    capture(mock, ROUTE, table(category));
 
-    expect(textOf(await topValues(client, PATTERN, "log.level", {}))).not.toContain(
+    expect(textOf(await topValues(client, PATTERN, "service.name", {}))).not.toContain(
       "Nearly every event"
     );
+  });
+
+  it("does not call a real category free text just because the window was quiet", async () => {
+    // Fifteen services over twenty events clears the 0.5 ratio, and
+    // `service.name` is the canonical keyword category field. Warning there
+    // told the calling model the opposite of the truth — and a model acting on
+    // it stops filtering on the field, which is the whole point of this tool.
+    // Below the event floor the ratio says nothing, so it is not consulted.
+    const { client, mock } = createMockedClient();
+    const quiet: [string, number][] = [
+      ...Array.from({ length: 10 }, (_, i) => [`svc-${i}`, 1] as [string, number]),
+      ...Array.from({ length: 5 }, (_, i) => [`busy-${i}`, 2] as [string, number]),
+    ];
+    capture(mock, ROUTE, table(quiet));
+
+    const text = textOf(await topValues(client, PATTERN, "service.name", {}));
+
+    expect(text).not.toContain("Nearly every event");
+  });
+
+  it("says the counts are a subset when a shard failed", async () => {
+    // allow_partial_results defaults to true, so partial is the default
+    // behaviour rather than an edge case: without this the tool reports
+    // per-value percentages computed from a subset with nothing marking them.
+    // esql_query already says so for the same condition; the wording matches.
+    const { client, mock } = createMockedClient();
+    capture(mock, ROUTE, {
+      ...table([["INFO", 3000], ["ERROR", 200]]),
+      is_partial: true,
+    });
+
+    const text = textOf(await topValues(client, PATTERN, "log.level", {}));
+
+    expect(text).toContain("Partial result: some shards failed");
+    expect(text).toContain("floors");
   });
 
   it("reports floors rather than counts when the row ceiling is reached", async () => {

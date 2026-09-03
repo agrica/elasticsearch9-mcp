@@ -16,18 +16,38 @@ type DataStreamInfo = {
  * and that is "there are none" rather than a failure — the same tolerance
  * `get_index_template` needs. The options object is merged, not replaced, by
  * the cancellation wrapper, so `ignore` and `signal` coexist.
+ *
+ * Any *other* failure degrades instead of propagating. `_cat/indices` needs
+ * `monitor` while this needs `view_index_metadata`, so an API key provisioned
+ * for read-only exploration can be authorised for the first and get a 403 on
+ * the second — and an always-on tool must not lose all function because an
+ * optional enrichment failed. The reason is returned so the caller can be told:
+ * a caller told nothing concludes there are no data streams, which is a wrong
+ * answer rather than a partial one.
  */
 async function dataStreamsFor(
   esClient: Client,
   target: string
-): Promise<{ streams: DataStreamInfo[]; backing: Set<string> }> {
-  const response = await esClient.indices.getDataStream(
-    { name: target },
-    { ignore: [404] }
-  );
-
+): Promise<{
+  streams: DataStreamInfo[];
+  backing: Set<string>;
+  failure?: string;
+}> {
   const streams: DataStreamInfo[] = [];
   const backing = new Set<string>();
+
+  let response;
+  try {
+    response = await esClient.indices.getDataStream(
+      { name: target },
+      { ignore: [404] }
+    );
+  } catch (error) {
+    const message = error instanceof Error ? error.message : String(error);
+    // stderr, never stdout: stdout carries the MCP protocol.
+    console.error(`Failed to list data streams for "${target}": ${message}`);
+    return { streams, backing, failure: message };
+  }
 
   for (const stream of response.data_streams ?? []) {
     for (const index of stream.indices ?? []) backing.add(index.index_name);
@@ -62,7 +82,7 @@ export async function listIndices(
   try {
     const target = pattern || "*";
 
-    const [response, { streams, backing }] = await Promise.all([
+    const [response, { streams, backing, failure }] = await Promise.all([
       esClient.cat.indices({
         format: "json",
         index: target,
@@ -131,6 +151,23 @@ export async function listIndices(
 
     const hint = "Narrow `pattern` (e.g. `logs-2026.08.*`) to see fewer indices.";
 
+    // The degraded path announces itself, in the summary so the budget cannot
+    // trim it away. "0 data streams" with no explanation is a wrong answer; a
+    // caller that is told the enrichment failed can still use the indices, and
+    // knows to ask an operator about the privilege.
+    const degraded =
+      failure === undefined
+        ? []
+        : [
+            textFragment(
+              `Data streams could not be listed, so the count of 0 above is a ` +
+                `failure and not an empty cluster: ${failure}\n` +
+                `\`_cat/indices\` needs \`monitor\` where listing data streams ` +
+                `needs \`view_index_metadata\`, so a key can be authorised for ` +
+                `one and not the other. The index rows are unaffected.`
+            ),
+          ];
+
     // Data streams go through the same budget as `indices`, and go first:
     // they are the names a caller can actually query, so they have priority
     // over index rows for whatever room the text left. Nothing bounds how
@@ -163,6 +200,7 @@ export async function listIndices(
       budgeted({
         summary: [
           textFragment(headline),
+          ...degraded,
           textFragment([...streamLines, ...indexLines].join("\n")),
         ],
         // The raw JSON is a superset of the lines above, so it is detail:

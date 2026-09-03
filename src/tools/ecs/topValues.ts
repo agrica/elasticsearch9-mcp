@@ -43,6 +43,21 @@ const SAFE_FIELD = /^[A-Za-z_@][A-Za-z0-9_.@-]*$/;
  */
 const NEARLY_UNIQUE = 0.5;
 
+/**
+ * Below this many events the ratio says nothing, so it is not consulted.
+ *
+ * A quiet window makes every field look unique: 15 services over 20 events
+ * clears 0.5, and `service.name` is the canonical category field — telling a
+ * model it reads as free text is worse than saying nothing, because a model
+ * acting on that stops filtering on it. 100 is chosen over the lower end of
+ * the range because the two errors are not symmetric: a missed warning still
+ * leaves the per-value counts of 1 visible in the answer, while a false one
+ * contradicts the tool's own purpose. At the default `size` of 10 the smallest
+ * window that can now trip the ratio holds 100 events, which is enough for a
+ * real category to have repeated.
+ */
+const NEARLY_UNIQUE_MIN_EVENTS = 100;
+
 export async function topValues(
   esClient: Client,
   indexPattern: string,
@@ -117,12 +132,26 @@ export async function topValues(
       headline +=
         `\nThis field has at least ${ESQL_MAX_ROWS} distinct values, which is ES|QL's ` +
         `row ceiling, so the totals above are floors rather than counts.`;
-    } else if (total > 0 && distinct > size && distinct / total >= NEARLY_UNIQUE) {
+    } else if (
+      total >= NEARLY_UNIQUE_MIN_EVENTS &&
+      distinct > size &&
+      distinct / total >= NEARLY_UNIQUE
+    ) {
       headline +=
         `\nNearly every event has its own value here (${distinct} distinct across ` +
         `${total}), so this field reads as free text or an identifier rather than a ` +
         `category. The values below are individual, not groups. field_caps says which ` +
         `fields are keywords.`;
+    }
+
+    // `esql.query.allow_partial_results` defaults to true, so partial is the
+    // default behaviour rather than an edge case, and every count above is then
+    // computed from a subset. Worded to match the sentence `esql_query` emits
+    // for the same condition — one condition, one vocabulary.
+    if (response.is_partial === true) {
+      headline +=
+        `\nPartial result: some shards failed, so these counts come from a subset ` +
+        `and are floors. Check cluster health before drawing a conclusion from them.`;
     }
 
     const widest = shown.reduce((width, entry) => Math.max(width, entry.key.length), 0);

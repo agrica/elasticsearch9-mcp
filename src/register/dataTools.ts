@@ -41,7 +41,11 @@ export function registerDataTools(server: McpServer, source: ClientSource): void
     "list_indices",
     {
       title: "List indices",
-      description: "List indices, one compact line each: name, health, status, document count and size in bytes. Large results are trimmed and say so.",
+      // Data streams and the hiding of backing indices are named here because
+      // this description is a caller's only documentation: a model asked
+      // "which data streams exist?" reads `tools/list`, and one asked about a
+      // `.ds-` index has to know which flag brings it back.
+      description: "List indices and data streams, one compact line each: name, health, status, document count and size in bytes. A data stream is listed under its logical name, which is the name to query; its backing indices are hidden. Large results are trimmed and say so.",
       inputSchema: {
         pattern: z
           .string()
@@ -51,7 +55,7 @@ export function registerDataTools(server: McpServer, source: ClientSource): void
         verbose: z
           .boolean()
           .optional()
-          .describe("Also repeat the rows as JSON text, for a client that does not read structured output."),
+          .describe("Also list the hidden backing indices, and repeat the rows as JSON for a client that does not read structured output."),
       },
       outputSchema: LIST_INDICES_OUTPUT,
       annotations: { readOnlyHint: true, destructiveHint: false, idempotentHint: true, openWorldHint: true },

@@ -196,6 +196,28 @@ describe("MCP server registration", () => {
     await client.close();
   });
 
+  it("says list_indices reports data streams, and what verbose un-hides", async () => {
+    // Both claims are invisible without the description: a model asked "which
+    // data streams exist?" reads tools/list and would find no tool that
+    // mentions them, and one asked about a `.ds-` index gets no row back and —
+    // told verbose only re-prints the same rows as JSON — no reason to retry
+    // with it. The runtime notice already says "pass verbose to list them", so
+    // the description has to agree with it.
+    const { client } = await connectedClient();
+
+    const { tools } = await client.listTools();
+    const listIndices = tools.find((tool) => tool.name === "list_indices");
+    const verbose = (listIndices?.inputSchema.properties as Record<
+      string,
+      { description?: string }
+    >)?.verbose;
+
+    expect(listIndices?.description).toMatch(/data stream/i);
+    expect(listIndices?.description).toMatch(/logical name/i);
+    expect(verbose?.description).toMatch(/backing ind/i);
+    await client.close();
+  });
+
   it("tells the caller that reindex does not wait for completion", async () => {
     // reindex passes wait_for_completion: false. A caller that assumes the copy
     // is done on return will read the destination too early.
