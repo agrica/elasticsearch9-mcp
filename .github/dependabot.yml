@@ -1,0 +1,32 @@
+# Pinning an action to a commit trades a supply-chain risk for a maintenance
+# one: nothing tells you the pin is three majors behind. This is the half that
+# makes the trade worth taking — without it, "pin everything" becomes "run
+# whatever was current the day someone last touched the workflow".
+#
+# `github-actions` is the ecosystem that matters here. Dependabot rewrites a
+# pinned SHA and updates the `# vN` comment beside it, which is the whole
+# reason the comment is written in that exact form.
+version: 2
+updates:
+  - package-ecosystem: github-actions
+    directory: /
+    schedule:
+      interval: monthly
+    groups:
+      # One pull request rather than six. These move together and are reviewed
+      # together; six separate ones is how a workflow bump stops being read.
+      actions:
+        patterns: ['*']
+
+  # pnpm's lockfile, on the same cadence. Grouped the same way and separated
+  # from major bumps, which need a human deciding whether the peer ranges and
+  # the Node target still line up — `zod` and `@modelcontextprotocol/sdk` in
+  # particular, whose peer relationship CLAUDE.md documents.
+  - package-ecosystem: npm
+    directory: /
+    schedule:
+      interval: monthly
+    groups:
+      minor-and-patch:
+        patterns: ['*']
+        update-types: [minor, patch]
