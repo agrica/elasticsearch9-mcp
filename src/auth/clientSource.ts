@@ -10,7 +10,20 @@ import type { TokenProvider } from "./oauth2.js";
  * the tools — none of their signatures mentions authentication, and that is the
  * point.
  */
-export type ClientSource = () => Promise<Client>;
+export type ClientSource = (() => Promise<Client>) & {
+  /**
+   * Tell the source the cluster rejected the credential it last handed out.
+   *
+   * Optional, and absent on the trivial path: an API key or a basic pair is
+   * whatever the operator configured, so there is nothing to drop and
+   * re-obtain. It is present only when a token provider is in play, where a
+   * 401 means the cached bearer is dead and a fresh one is one request away.
+   * `clientRunner` is the only caller; see the `_meta` marker in
+   * `src/toolResult.ts` for how a 401 gets that far, given that a tool catches
+   * its own errors.
+   */
+  rejected?: () => void;
+};
 
 /**
  * Build the source for this deployment.
@@ -51,7 +64,7 @@ export function createClientSource(
 
   let current: { token: string; client: Client } | undefined;
 
-  return async () => {
+  const source: ClientSource = async () => {
     const token = await tokens.access();
 
     // Memoised on the token string: a child per rotation, not per call.
@@ -64,4 +77,15 @@ export function createClientSource(
 
     return current.client;
   };
+
+  // Drop both halves: the provider's cached token, and the child client that
+  // carries it in a header. Forgetting the second would keep sending the dead
+  // bearer even after the provider had fetched a live one.
+  source.rejected = () => {
+    if (!current) return;
+    tokens.invalidate(current.token);
+    current = undefined;
+  };
+
+  return source;
 }

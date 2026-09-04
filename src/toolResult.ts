@@ -26,7 +26,18 @@ export type ToolResult = {
   content: TextFragment[];
   isError?: boolean;
   structuredContent?: Record<string, unknown>;
+  /**
+   * Protocol-level metadata. One key is set here: `authRejected`, when the
+   * cluster answered 401 or 403. It exists so the layer that holds the
+   * credential can hear about it — a tool catches its own errors, so without a
+   * machine-readable marker the only way up is to match the message text, and
+   * that is not a contract. See `AUTH_REJECTED` below.
+   */
+  _meta?: { [key: string]: unknown };
 };
+
+/** The `_meta` key set on a result the cluster rejected as unauthenticated. */
+export const AUTH_REJECTED = "authRejected";
 
 type Assert<T extends true> = T;
 export type ToolResultMatchesProtocol = Assert<
@@ -66,9 +77,15 @@ const CHALLENGE_FIELD_MAX = 200;
  */
 const MESSAGE_MAX = 4_000;
 
-function authChallengeHint(error: unknown): string {
+/** Did the cluster reject this as unauthenticated or unauthorised? */
+export function isAuthRejection(error: unknown): boolean {
   const status = (error as { statusCode?: unknown } | null)?.statusCode;
-  if (status !== 401 && status !== 403) return "";
+  return status === 401 || status === 403;
+}
+
+function authChallengeHint(error: unknown): string {
+  if (!isAuthRejection(error)) return "";
+  const status = (error as { statusCode?: unknown }).statusCode;
 
   // `ResponseError` exposes the response headers twice: directly, and through
   // `meta`. Both are read because the direct one is the documented convenience
@@ -128,6 +145,9 @@ export function toolError(context: string, error: unknown): ToolResult {
   return {
     content: [textFragment(`Error: ${message}${authChallengeHint(error)}`)],
     isError: true,
+    // Not for the model — for `clientRunner`, which drops a credential the
+    // cluster has stopped accepting rather than resending it until it expires.
+    ...(isAuthRejection(error) ? { _meta: { [AUTH_REJECTED]: true } } : {}),
   };
 }
 

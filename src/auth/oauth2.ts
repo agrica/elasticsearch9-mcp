@@ -32,6 +32,20 @@ export type OAuthConfig = {
 export type TokenProvider = {
   /** A token that is valid now, fetching or renewing one if needed. */
   access(): Promise<string>;
+  /**
+   * Forget a token the cluster has stopped accepting.
+   *
+   * `expires_in` says when the provider intends a token to die, not when it
+   * actually does: a revocation, a rotated signing key or a scope withdrawn
+   * mid-session all make a cached token useless while the clock still calls it
+   * valid. Without this the cache re-sends the dead token on every call until
+   * its nominal expiry, and `client_credentials` means a fresh one is one
+   * request away.
+   *
+   * The token is passed so a concurrent refresh is not thrown away: only a
+   * cache still holding *that* token is cleared.
+   */
+  invalidate(token: string): void;
 };
 
 /**
@@ -223,6 +237,10 @@ export function createTokenProvider(
       });
 
       return inFlight;
+    },
+
+    invalidate(token: string) {
+      if (cached?.token === token) cached = undefined;
     },
   };
 }

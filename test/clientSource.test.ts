@@ -12,6 +12,7 @@ function fixedTokens(tokens: string[]): TokenProvider & { requests: number } {
       state.requests += 1;
       return token as string;
     },
+    invalidate() {},
   };
   return state;
 }
