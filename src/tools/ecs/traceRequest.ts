@@ -35,6 +35,9 @@ const VALUES_PER_HOP = 3;
 /** How many failing events are printed before the rest are only counted. */
 const MAX_FAILURES_SHOWN = 10;
 
+/** How many distinct `log.level` values are counted before the rest merge. */
+const LEVELS_SHOWN = 10;
+
 /**
  * The terms that count as a failure, taken from the shared ladder rather than
  * spelled out here.
@@ -100,6 +103,9 @@ type Hop = {
 };
 
 type Bucket = { key: string; doc_count: number };
+
+/** A `terms` aggregation, including the residual that says it was truncated. */
+type Terms<T> = { buckets?: T[]; sum_other_doc_count?: number };
 
 function bucketKeys(agg: { buckets?: Bucket[] } | undefined): string[] {
   return (agg?.buckets ?? []).map((bucket) => bucket.key);
@@ -245,7 +251,15 @@ export async function traceRequest(
             host: { terms: { field: KEYWORD_FIELDS.host, size: VALUES_PER_HOP } },
           },
         },
-        levels: { terms: { field: KEYWORD_FIELDS.level, size: 10 } },
+        levels: { terms: { field: KEYWORD_FIELDS.level, size: LEVELS_SHOWN } },
+        // The span, over every matching event rather than over the timeline.
+        // Derived from the returned hits it was the span of the first `limit`
+        // of them: a 5 000-event trace truncated to 200 reported the latency of
+        // its opening 4%, labelled `Span`, which reads as the request's own
+        // duration. These two cost nothing — the documents are already being
+        // scanned — and are exact whatever `limit` is.
+        started: { min: { field: TIMESTAMP } },
+        ended: { max: { field: TIMESTAMP } },
         // The failures come from an aggregation, not from the returned hits.
         // Derived from the hits they would be bounded by `limit`, and on a
         // real 385-event trace the one ERROR sat past the 200th line — so the
@@ -298,15 +312,37 @@ export async function traceRequest(
       };
     }
 
-    const hops = ((aggregations?.["hops"] as { buckets?: Hop[] } | undefined)?.buckets ?? []);
-    const levels = ((aggregations?.["levels"] as { buckets?: Bucket[] } | undefined)?.buckets ?? []);
+    const hopsAgg = aggregations?.["hops"] as Terms<Hop> | undefined;
+    const levelsAgg = aggregations?.["levels"] as Terms<Bucket> | undefined;
+    const hops = hopsAgg?.buckets ?? [];
+    const levels = levelsAgg?.buckets ?? [];
 
-    const first = hits.hits[0]?._source;
-    const last = hits.hits[returned - 1]?._source;
-    const startedAt = first ? text(first, TIMESTAMP) : "";
-    const endedAt = last ? text(last, TIMESTAMP) : "";
-    const elapsedMs =
-      startedAt && endedAt ? Date.parse(endedAt) - Date.parse(startedAt) : Number.NaN;
+    // `sum_other_doc_count` is the only reliable signal that a `terms`
+    // aggregation dropped buckets, and both of these were read without it. A
+    // chain missing its 26th service, and a level breakdown missing its 11th
+    // level, looked exactly like a chain and a breakdown that were complete —
+    // which is the same silent cap this codebase announces everywhere else.
+    const hopsOmitted = (hopsAgg?.sum_other_doc_count ?? 0) > 0;
+    const levelsOmitted = (levelsAgg?.sum_other_doc_count ?? 0) > 0;
+
+    // Both bounds come from the aggregations, so the span covers the whole
+    // trace even when the timeline below it does not. See the `started` and
+    // `ended` aggregations for why that distinction is the point.
+    const bound = (name: string): { at: string; ms: number } => {
+      const agg = aggregations?.[name] as
+        | { value?: number | null; value_as_string?: string }
+        | undefined;
+      return {
+        at: agg?.value_as_string ?? "",
+        ms: typeof agg?.value === "number" ? agg.value : Number.NaN,
+      };
+    };
+
+    const startedBound = bound("started");
+    const endedBound = bound("ended");
+    const startedAt = startedBound.at;
+    const endedAt = endedBound.at;
+    const elapsedMs = endedBound.ms - startedBound.ms;
 
     const summary = [
       textFragment(
@@ -314,6 +350,7 @@ export async function traceRequest(
           " events for " +
           identifier +
           " across " +
+          (hopsOmitted ? "more than " : "") +
           hops.length +
           (hops.length === 1 ? " service" : " services") +
           (returned < total ? ", timeline showing the first " + returned : "") +
@@ -326,14 +363,24 @@ export async function traceRequest(
             : "") +
           "Levels: " +
           (levels.length > 0
-            ? levels.map((bucket) => bucket.key + " " + bucket.doc_count).join(", ")
+            ? levels.map((bucket) => bucket.key + " " + bucket.doc_count).join(", ") +
+              (levelsOmitted
+                ? ", and others beyond the " + LEVELS_SHOWN + " most common"
+                : "")
             : "none indexed")
       ),
     ];
 
     if (hops.length > 0) {
       summary.push(
-        textFragment("Chain, in the order each service first appears:\n" + hops.map(renderHop).join("\n"))
+        textFragment(
+          "Chain, in the order each service first appears:\n" +
+            hops.map(renderHop).join("\n") +
+            (hopsOmitted
+              ? "\nMore than " + MAX_HOPS + " services took part; the rest are " +
+                "not listed. Filter by `service` to follow one of them."
+              : "")
+        )
       );
     }
 

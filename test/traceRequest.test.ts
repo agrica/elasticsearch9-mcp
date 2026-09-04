@@ -58,6 +58,16 @@ function response(
     hops?: ReturnType<typeof hop>[];
     levels?: { key: string; doc_count: number }[];
     failures?: { count: number; events?: ReturnType<typeof hit>[] };
+    /**
+     * The whole trace's span, as the `started` / `ended` aggregations report
+     * it. It defaults to the span of the given hits, which is what every test
+     * that does not care about truncation wants — but it is an option because
+     * the two are only the same while the timeline is complete. See
+     * `test/traceSpan.test.ts` for the case where they differ.
+     */
+    span?: [string, string];
+    hopsOther?: number;
+    levelsOther?: number;
   } = {}
 ) {
   const derived = hits.filter((entry) =>
@@ -65,12 +75,25 @@ function response(
   );
   const failures = options.failures ?? { count: derived.length, events: derived };
 
+  const stamps = hits
+    .map((entry) => String(entry._source["@timestamp"] ?? ""))
+    .filter((stamp) => stamp !== "")
+    .sort();
+  const [spanStart, spanEnd] = options.span ?? [stamps[0] ?? "", stamps[stamps.length - 1] ?? ""];
+
+  const boundary = (stamp: string) =>
+    stamp === ""
+      ? { value: null }
+      : { value: Date.parse(stamp), value_as_string: stamp };
+
   return {
     took: 4,
     hits: { total: { value: options.total ?? hits.length, relation: "eq" }, hits },
     aggregations: {
-      hops: { buckets: options.hops ?? [] },
-      levels: { buckets: options.levels ?? [] },
+      hops: { buckets: options.hops ?? [], sum_other_doc_count: options.hopsOther ?? 0 },
+      levels: { buckets: options.levels ?? [], sum_other_doc_count: options.levelsOther ?? 0 },
+      started: boundary(spanStart),
+      ended: boundary(spanEnd),
       failures: {
         doc_count: failures.count,
         events: { hits: { total: { value: failures.count }, hits: failures.events ?? [] } },

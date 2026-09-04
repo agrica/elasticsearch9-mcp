@@ -37,7 +37,7 @@ type TimeBucket = {
   key_as_string?: string;
   key: number | string;
   doc_count: number;
-  breakdown?: { buckets?: CountedBucket[] };
+  breakdown?: { buckets?: CountedBucket[]; sum_other_doc_count?: number };
 };
 
 export async function logHistogram(
@@ -111,12 +111,30 @@ export async function logHistogram(
         ? "\nFirst activity: " + label(first) + ", last: " + label(last)
         : "\nNo events in this window.";
 
+    // The breakdown is a `terms` aggregation capped at BREAKDOWN_SIZE *per time
+    // bucket*, and its residual was not read. A row reading `INFO=100 WARN=20`
+    // over a `doc_count` of 500 left the reader to notice the arithmetic did
+    // not close, and a row whose five values happened to cover everything
+    // looked identical to one that did not. `+N other` makes each row add up on
+    // its own, and the headline says the cap exists at all.
+    let cutBuckets = 0;
     const rows = buckets.map((bucket) => {
+      const other = bucket.breakdown?.sum_other_doc_count ?? 0;
+      if (other > 0) cutBuckets += 1;
+
       const breakdown = (bucket.breakdown?.buckets ?? [])
         .map((entry) => entry.key + "=" + entry.doc_count)
+        .concat(other > 0 ? ["+" + other + " other"] : [])
         .join(" ");
       return label(bucket) + "  " + bucket.doc_count + (breakdown ? "  " + breakdown : "");
     });
+
+    const breakdownNotice =
+      cutBuckets > 0
+        ? "\nEach breakdown lists the " + BREAKDOWN_SIZE + " most common values; " +
+          cutBuckets + (cutBuckets === 1 ? " bucket has" : " buckets have") +
+          " more, counted as `+N other`. Filter to narrow the field."
+        : "";
 
     const lines = [];
     for (let start = 0; start < rows.length; start += ROWS_PER_FRAGMENT) {
@@ -124,7 +142,7 @@ export async function logHistogram(
     }
 
     return budgeted({
-      summary: [textFragment(headline)],
+      summary: [textFragment(headline + breakdownNotice)],
       detail: lines,
       hint: "Pass a wider `interval` or a shorter `since` to return fewer buckets.",
     });
