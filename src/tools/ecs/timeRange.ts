@@ -85,6 +85,79 @@ export function resolveBound(value: string, parameter: string): TimeBound {
   };
 }
 
+/**
+ * Refuse a window that cannot contain anything.
+ *
+ * `since` and `until` are validated one at a time, so each can be perfectly
+ * well formed while the pair describes nothing: `since: "2026-09-01"` with
+ * `until: "2026-08-01"` is a range whose end precedes its start. Elasticsearch
+ * accepts it and answers with zero hits, and zero hits is the one answer a
+ * calling model reads as a fact about the world — "there were no errors" —
+ * rather than as a fact about the question. That is the same silent-wrong-
+ * window failure the epoch-unit check above exists to prevent, reached by a
+ * different route.
+ *
+ * Only the pairs decidable *without reading the clock* are refused. Two
+ * durations compare by magnitude — a longer one is further back — and two
+ * absolute dates compare directly. A mixed pair ("7d" against
+ * "2026-08-25") or a rounded date-math expression ("now-1d/d") would need the
+ * current time to order, and a tool that reads the clock is a tool whose tests
+ * depend on when they run. Those pass through: this check is here to catch the
+ * transposition a caller actually makes, not to be exhaustive.
+ */
+export function invertedWindow(since: string, until: string): string | null {
+  const decide = (a: number, b: number): string | null => {
+    if (a > b) {
+      return (
+        `\`until\` ("${until.trim()}") is earlier than \`since\` ` +
+        `("${since.trim()}"), so the window is empty and every tool would ` +
+        `report no events — which is not the same as there being none. Swap ` +
+        `them, or widen one.`
+      );
+    }
+    if (a === b) {
+      return (
+        `\`since\` and \`until\` are the same instant ("${since.trim()}"), ` +
+        `so the window has no width. A bare date is midnight, not the whole ` +
+        `day: for one day of events pass the next date as \`until\`.`
+      );
+    }
+    return null;
+  };
+
+  const fromAgo = agoMinutes(since);
+  const toAgo = agoMinutes(until);
+  // Minutes *ago*, so the larger number is the earlier instant — the
+  // comparison is deliberately the other way round from the absolute one.
+  if (fromAgo !== undefined && toAgo !== undefined) return decide(toAgo, fromAgo);
+
+  const fromAt = absoluteMillis(since);
+  const toAt = absoluteMillis(until);
+  if (fromAt !== undefined && toAt !== undefined) return decide(fromAt, toAt);
+
+  return null;
+}
+
+/** `15m`, `now-15m` and `now` as minutes before now; anything else undefined. */
+function agoMinutes(value: string): number | undefined {
+  const trimmed = value.trim();
+  if (trimmed === "now") return 0;
+
+  const duration = trimmed.startsWith("now-") ? trimmed.slice(4) : trimmed;
+  return windowMinutes(duration);
+}
+
+/** An ISO date or epoch-millis bound as a timestamp; anything else undefined. */
+function absoluteMillis(value: string): number | undefined {
+  const trimmed = value.trim();
+  if (!ABSOLUTE.test(trimmed)) return undefined;
+
+  if (/^\d+$/.test(trimmed)) return Number(trimmed);
+
+  const parsed = Date.parse(trimmed);
+  return Number.isNaN(parsed) ? undefined : parsed;
+}
+
 /** How long a window the shorthand describes, in minutes, when it can be told. */
 export function windowMinutes(since: string): number | undefined {
   const match = DURATION.exec(since.trim());
