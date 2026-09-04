@@ -151,9 +151,13 @@ describe("reindex", () => {
     const text = textOf(await reindex(client, "old-logs", "new-logs"));
 
     expect(firstRequest(call).querystring.wait_for_completion).toBe("false");
+    // `op_type: "create"` is the default now. Left to the cluster's own
+    // default of `index`, a copy silently replaced any document in the
+    // destination sharing an `_id` with one being copied — a "copy" that
+    // destroys data in the target.
     expect(firstRequest(call).body).toEqual({
       source: { index: "old-logs" },
-      dest: { index: "new-logs" },
+      dest: { index: "new-logs", op_type: "create" },
     });
     expect(text).toContain("Task ID: node-1:428");
     expect(text).toContain("GET _tasks/node-1:428");
@@ -173,7 +177,7 @@ describe("reindex", () => {
 
     expect(firstRequest(call).body).toEqual({
       source: { index: "old-logs", query: { term: { level: "debug" } } },
-      dest: { index: "new-logs" },
+      dest: { index: "new-logs", op_type: "create" },
       script: { source: "ctx._source.level = 'info'", lang: "painless" },
     });
   });

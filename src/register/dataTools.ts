@@ -205,7 +205,7 @@ export function registerDataTools(server: McpServer, source: ClientSource): void
     "create_mapping",
     {
       title: "Create or update a mapping",
-      description: "Add or update fields on an index, creating the index if it does not exist. Elasticsearch cannot change the type of an existing field.",
+      description: "Add or update fields on one index, creating the index if it does not exist. Elasticsearch cannot change the type of an existing field, so this cannot be undone. Give one concrete name: a wildcard is refused, because it would rewrite the mapping of every index it matched.",
       inputSchema: {
         index: indexName("Index name"),
       
@@ -213,7 +213,7 @@ export function registerDataTools(server: McpServer, source: ClientSource): void
           .record(z.string(), z.any())
           .describe("Mapping to apply, e.g. { properties: { tags: { type: 'keyword' } } }")
       },
-      annotations: { readOnlyHint: false, destructiveHint: false, idempotentHint: true, openWorldHint: true },
+      annotations: { readOnlyHint: false, destructiveHint: true, idempotentHint: true, openWorldHint: true },
     },
     async ({ index, mappings }, extra) => call(extra, (es) => createMapping(es, index, mappings))
   );
@@ -253,7 +253,7 @@ export function registerDataTools(server: McpServer, source: ClientSource): void
     "reindex",
     {
       title: "Reindex into another index",
-      description: "Copy documents between indices. Asynchronous: returns a task id at once and the copy is still running on return — poll it with GET _tasks/<id>.",
+      description: "Copy documents between indices. Asynchronous: returns a task id at once and the copy is still running on return — poll it with GET _tasks/<id>. Both indices must be one concrete name. A document already in the destination is kept unless overwrite is set. A script may read and write `ctx._source` only.",
       inputSchema: {
         sourceIndex: indexName("Source index", "Source index name is required"),
       
@@ -284,11 +284,16 @@ export function registerDataTools(server: McpServer, source: ClientSource): void
               .describe("Parameters the script refers to"),
           })
           .optional()
-          .describe("Transform each document while copying")
+          .describe("Transform each document while copying. `ctx._source` only: a script that sets ctx._index, ctx._id or ctx.op is refused, because it would write to indices this call never named."),
+
+        overwrite: z
+          .boolean()
+          .optional()
+          .describe("Replace a document in the destination that shares an _id with a copied one. Default false, so an existing document is kept and the copy reports a version conflict.")
       },
-      annotations: { readOnlyHint: false, destructiveHint: false, idempotentHint: false, openWorldHint: true },
+      annotations: { readOnlyHint: false, destructiveHint: true, idempotentHint: false, openWorldHint: true },
     },
-    async ({ sourceIndex, destIndex, query, script }, extra) => call(extra, (es) => reindex(es, sourceIndex, destIndex, script, query))
+    async ({ sourceIndex, destIndex, query, script, overwrite }, extra) => call(extra, (es) => reindex(es, sourceIndex, destIndex, script, query, overwrite))
   );
 
   // Create or update an index template
@@ -296,7 +301,7 @@ export function registerDataTools(server: McpServer, source: ClientSource): void
     "create_index_template",
     {
       title: "Create or update an index template",
-      description: "Create or update a composable index template (`_index_template`). It applies only to indices created after it, never to existing ones.",
+      description: "Create a composable index template (`_index_template`). It applies only to indices created after it, never to existing ones. Writing one is a total replacement, not a merge, so an existing name is refused unless overwrite is set. `*` as a pattern is refused: that is cluster-wide policy.",
       inputSchema: {
         name: requiredText("Template name", "Template name is required"),
       
@@ -317,11 +322,16 @@ export function registerDataTools(server: McpServer, source: ClientSource): void
         version: z
           .number()
           .optional()
-          .describe("Version number, for your own tracking")
+          .describe("Version number, for your own tracking"),
+
+        overwrite: z
+          .boolean()
+          .optional()
+          .describe("Replace a template of the same name. Default false. Replacement is total: read the existing one with get_index_template and pass it back complete, or settings, mappings, aliases and lifecycle you omit are removed.")
       },
-      annotations: { readOnlyHint: false, destructiveHint: false, idempotentHint: true, openWorldHint: true },
+      annotations: { readOnlyHint: false, destructiveHint: true, idempotentHint: true, openWorldHint: true },
     },
-    async ({ name, indexPatterns, template, priority, version }, extra) => call(extra, (es) => createIndexTemplate(es, name, indexPatterns, template, priority, version))
+    async ({ name, indexPatterns, template, priority, version, overwrite }, extra) => call(extra, (es) => createIndexTemplate(es, name, indexPatterns, template, priority, version, overwrite))
   );
 
   // Get index templates

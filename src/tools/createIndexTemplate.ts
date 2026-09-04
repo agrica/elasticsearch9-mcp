@@ -8,15 +8,40 @@ import {
 import { budgeted, chunkedLines } from "../outputBudget.js";
 import { rejectBulkTarget } from "./destructive.js";
 
+/**
+ * The two spellings that mean "every index there will ever be".
+ *
+ * A composable template is not applied to existing indices, which is what makes
+ * this tool feel harmless — but it *is* applied to every index created
+ * afterwards, and with a `priority` it outranks whatever the operator wrote.
+ * `logs-*` is the normal use and stays allowed; these two are a cluster-wide
+ * policy decision, which is not a thing a calling model should be able to make
+ * by widening one argument.
+ */
+const EVERY_INDEX = new Set(["*", "_all"]);
+
 export async function createIndexTemplate(
   esClient: Client,
   name: string,
   indexPatterns: string[],
   template: estypes.IndicesPutIndexTemplateIndexTemplateMapping,
   priority?: number,
-  version?: number
+  version?: number,
+  overwrite?: boolean
 ): Promise<ToolResult> {
   try {
+    const everything = indexPatterns.find((pattern) =>
+      EVERY_INDEX.has(pattern.trim())
+    );
+    if (everything !== undefined) {
+      return toolRefusal(
+        `Refusing the index pattern "${everything}": it matches every index the ` +
+          `cluster will create from now on, so this template would become the ` +
+          `default for all of them. Name the families it is meant for, such as ` +
+          `["logs-*"].`
+      );
+    }
+
     // Typing the request means a misspelt key fails to compile rather than at
     // the cluster.
     const request: Omit<
@@ -25,11 +50,16 @@ export async function createIndexTemplate(
     > = {
       name,
       index_patterns: indexPatterns,
-      template: {
-        settings: template.settings || {},
-        mappings: template.mappings || {},
-        aliases: template.aliases || {},
-      },
+      // Passed through whole. Rebuilding it from `settings`, `mappings` and
+      // `aliases` dropped everything else a template can carry — `lifecycle`
+      // above all, so a caller's ILM retention never reached the cluster while
+      // the tool answered "created successfully".
+      template,
+      // `putIndexTemplate` replaces; it does not merge. Without `create` an
+      // incomplete call silently erased an operator's settings, mapping and
+      // retention and still reported success, so replacing is now something a
+      // caller asks for rather than the default.
+      ...(overwrite ? {} : { create: true }),
     };
 
     if (priority !== undefined) {
@@ -44,7 +74,11 @@ export async function createIndexTemplate(
 
     return {
       content: [
-        textFragment(`Index template "${name}" created successfully.`),
+        textFragment(
+          overwrite
+            ? `Index template "${name}" written, replacing any template of that name.`
+            : `Index template "${name}" created.`
+        ),
         textFragment(`Index patterns: ${indexPatterns.join(", ")}`),
         textFragment(
           response.acknowledged
@@ -54,6 +88,19 @@ export async function createIndexTemplate(
       ],
     };
   } catch (error) {
+    // The cluster's own "already exists" is the expected answer when `create`
+    // is in force, and on its own it does not tell the caller what to do about
+    // it — in particular that replacing is total, not a merge.
+    const message = error instanceof Error ? error.message : String(error);
+    if (!overwrite && /already exists/i.test(message)) {
+      return toolRefusal(
+        `An index template named "${name}" already exists, and this call would ` +
+          `have replaced it rather than merged into it: every setting, mapping, ` +
+          `alias and lifecycle rule you did not pass would be removed. Read it ` +
+          `first with get_index_template, then call this again with the complete ` +
+          `template and overwrite set.`
+      );
+    }
     return toolError("Create index template failed", error);
   }
 }

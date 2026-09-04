@@ -30,13 +30,20 @@ describe("createIndexTemplate", () => {
       )
     );
 
+    // The template goes through whole. It used to be rebuilt from `settings`,
+    // `mappings` and `aliases`, which dropped everything else a template can
+    // carry — `lifecycle` above all, so a caller's ILM retention never reached
+    // the cluster while the tool answered "created successfully".
     expect(firstRequest(call).body).toEqual({
       index_patterns: ["logs-*", "audit-*"],
-      template: { settings: { number_of_shards: 1 }, mappings: {}, aliases: {} },
+      template: { settings: { number_of_shards: 1 } },
       priority: 100,
       version: 2,
     });
-    expect(text).toContain('Index template "logs" created successfully.');
+    // `putIndexTemplate` replaces rather than merges, so writing over an
+    // existing name is something the caller asks for.
+    expect(firstRequest(call).querystring.create).toBe("true");
+    expect(text).toContain('Index template "logs" created.');
     expect(text).toContain("Index patterns: logs-*, audit-*");
     expect(text).toContain("acknowledged by the cluster");
   });
