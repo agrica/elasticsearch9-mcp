@@ -189,7 +189,10 @@ describe("output at cluster scale", () => {
     expect(resultBytes(result)).toBeLessThanOrEqual(CEILING + 300);
     // Each chunk says which slice of the whole it is, so a caller can tell how
     // far the listing got.
-    expect(text).toMatch(/\[1–50 of 2190\]/);
+    // The chunk size is now bounded by bytes as well as by record count, so
+    // the slice is whatever fits rather than always fifty. What the assertion
+    // is about is that each chunk says which slice of the whole it carries.
+    expect(text).toMatch(/\[1–\d+ of 2190\]/);
     expect(text).toContain("detail sections omitted");
   });
 

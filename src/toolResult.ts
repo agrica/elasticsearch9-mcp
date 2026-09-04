@@ -51,6 +51,21 @@ export function textFragment(text: string): TextFragment {
  * already decides what an error may leak — see the note in `toolError` about
  * `meta` — and the same restraint applies to what it adds.
  */
+/** How much of an upstream challenge field may reach the model. */
+const CHALLENGE_FIELD_MAX = 200;
+
+/**
+ * The largest error message this server will put into a tool result.
+ *
+ * The one result path that never went through the output budget. It looked
+ * fixed-size, and for an Elasticsearch error it is — but the 9.x transport sets
+ * `message = JSON.stringify(meta.body)` for any body that is not shaped like an
+ * Elasticsearch error (`errors.js:156`), so a gateway answering with a large
+ * JSON document put the whole document into the model's context. The full text
+ * still reaches stderr, where the operator can act on it.
+ */
+const MESSAGE_MAX = 4_000;
+
 function authChallengeHint(error: unknown): string {
   const status = (error as { statusCode?: unknown } | null)?.statusCode;
   if (status !== 401 && status !== 403) return "";
@@ -67,8 +82,20 @@ function authChallengeHint(error: unknown): string {
   const challenge = headers?.["www-authenticate"];
   if (typeof challenge !== "string") return "";
 
-  const code = /error="([^"]*)"/.exec(challenge)?.[1];
-  const scope = /scope="([^"]*)"/.exec(challenge)?.[1];
+  // Clipped, because what sits between those quotes is written by whatever
+  // terminates TLS in front of the cluster — a gateway, a WAF, a corporate
+  // proxy — and lands verbatim in the calling model's context. "Two named
+  // fields, never the header set" was the rule; two named fields of unbounded
+  // attacker-influenced text is not what it meant.
+  const clip = (value: string | undefined) =>
+    value === undefined
+      ? undefined
+      : value.length > CHALLENGE_FIELD_MAX
+        ? `${value.slice(0, CHALLENGE_FIELD_MAX)}…`
+        : value;
+
+  const code = clip(/error="([^"]*)"/.exec(challenge)?.[1]);
+  const scope = clip(/scope="([^"]*)"/.exec(challenge)?.[1]);
   if (!code && !scope) return "";
 
   return (
@@ -85,8 +112,16 @@ function authChallengeHint(error: unknown): string {
  * log — stdout belongs to the MCP protocol and must not be written to.
  */
 export function toolError(context: string, error: unknown): ToolResult {
-  const message = error instanceof Error ? error.message : String(error);
-  console.error(`${context}: ${message}`);
+  const full = error instanceof Error ? error.message : String(error);
+  console.error(`${context}: ${full}`);
+
+  const message =
+    full.length > MESSAGE_MAX
+      ? `${full.slice(0, MESSAGE_MAX)}
+… [truncated, ${
+          full.length - MESSAGE_MAX
+        } more characters; the full message is on stderr]`
+      : full;
   // Only `error.message` reaches the model, never the error object: an ES
   // client error carries the connection in `meta`, and a node URL may embed
   // basic-auth credentials. The authentication hint is held to the same rule.

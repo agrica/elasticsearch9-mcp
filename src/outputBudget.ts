@@ -16,6 +16,22 @@ import { textFragment, type TextFragment, type ToolResult } from "./toolResult.j
 export const DEFAULT_MAX_RESULT_BYTES = 32_768;
 
 /**
+ * Headroom kept back from the text for a structured payload's own scaffolding.
+ *
+ * Enough for the counts and the key names that wrap the records — the part
+ * `fitRecords` cannot trim away because it is not a record.
+ */
+const STRUCTURED_RESERVE = 256;
+
+/**
+ * How far a structured payload must overshoot before the *model* is told.
+ *
+ * Below this the sentence costs more than the overrun it reports. The operator
+ * is told either way, on stderr.
+ */
+const STRUCTURED_OVERRUN_WORTH_SAYING = 1_024;
+
+/**
  * The budget in force for this process, set once from the configuration.
  *
  * Module state rather than a parameter on all thirty-five tool functions, and the
@@ -111,6 +127,29 @@ function bytes(text: string): number {
 }
 
 /**
+ * The largest prefix of `text` that fits `limit` bytes, cut on a character
+ * boundary.
+ *
+ * `Buffer.from(text).subarray(0, limit).toString("utf8")` is the obvious
+ * version and it is wrong twice: it cuts multi-byte sequences in half, so the
+ * text ends in U+FFFD, and the replacement character it decodes to can be
+ * *longer* than the bytes it replaced — three bytes for one — so the result can
+ * exceed the very limit it was computing.
+ *
+ * Stepping back over continuation bytes (`10xxxxxx`) lands on a lead byte,
+ * which is always a safe cut.
+ */
+function sliceToBytes(text: string, limit: number): string {
+  if (limit <= 0) return "";
+  const buffer = Buffer.from(text, "utf8");
+  if (buffer.length <= limit) return text;
+
+  let end = limit;
+  while (end > 0 && ((buffer[end] as number) & 0xc0) === 0x80) end -= 1;
+  return buffer.subarray(0, end).toString("utf8");
+}
+
+/**
  * Split a collection into several JSON fragments instead of one.
  *
  * A single fragment is all-or-nothing against the budget: measured on 2190
@@ -124,15 +163,34 @@ function bytes(text: string): number {
  */
 export function chunkedJson(records: unknown[], perChunk = 50): TextFragment[] {
   const fragments: TextFragment[] = [];
-  for (let start = 0; start < records.length; start += perChunk) {
-    const slice = records.slice(start, start + perChunk);
+
+  let start = 0;
+  while (start < records.length) {
+    // Bounded by bytes as well as by count, for the reason the `chunkedLines`
+    // docblock below argues at length and this function then ignored: fifty
+    // small records are a few hundred bytes while fifty documents can be the
+    // whole index, and a fragment larger than the budget is dropped whole.
+    let used = 0;
+    let count = 0;
+    while (start + count < records.length && count < perChunk) {
+      const size = bytes(JSON.stringify(records[start + count]) ?? "null") + 2;
+      // At least one record per fragment: a single record larger than the
+      // bound is one this loop must emit rather than spin on.
+      if (count > 0 && used + size > MAX_FRAGMENT_BYTES) break;
+      used += size;
+      count += 1;
+    }
+
+    const slice = records.slice(start, start + count);
     fragments.push(
       textFragment(
         `[${start + 1}–${start + slice.length} of ${records.length}]\n` +
           JSON.stringify(slice, null, 2)
       )
     );
+    start += count;
   }
+
   return fragments;
 }
 
@@ -150,7 +208,7 @@ export function chunkedJson(records: unknown[], perChunk = 50): TextFragment[] {
  * for the trim to land somewhere useful, coarse enough that a large blob does
  * not arrive as hundreds of fragments.
  */
-const MAX_FRAGMENT_BYTES = 4_000;
+export const MAX_FRAGMENT_BYTES = 4_000;
 
 /**
  * Split one blob of text into fragments, for the `chunkedJson` reason.
@@ -182,8 +240,18 @@ export function chunkedLines(text: string, perChunk = 50): TextFragment[] {
       lines.push(line);
       continue;
     }
-    for (let at = 0; at < line.length; at += MAX_FRAGMENT_BYTES) {
-      lines.push(line.slice(at, at + MAX_FRAGMENT_BYTES));
+    // By bytes, not by characters. `line.slice(at, at + MAX_FRAGMENT_BYTES)`
+    // counted characters against a constant that counts bytes, so on accented
+    // or CJK text it produced fragments at two or three times the bound — and
+    // an over-large fragment is dropped whole by the budget, which is the
+    // all-or-nothing failure this helper exists to prevent.
+    let rest = line;
+    while (rest.length > 0) {
+      const piece = sliceToBytes(rest, MAX_FRAGMENT_BYTES);
+      // `sliceToBytes` returns the whole string once it fits, and never an
+      // empty one for a non-empty input, so this terminates.
+      lines.push(piece);
+      rest = rest.slice(piece.length);
     }
   }
 
@@ -228,7 +296,7 @@ function truncateTo(text: string, limit: number): string {
   // Reserve room for the notice itself, or the result overruns the very budget
   // it is reporting on.
   const room = Math.max(0, limit - bytes(notice(bytes(text))));
-  let cut = Buffer.from(text, "utf8").subarray(0, room).toString("utf8");
+  let cut = sliceToBytes(text, room);
 
   // Drop a trailing partial line: half a JSON object or half a shard row is
   // worse than no line, because it reads as data.
@@ -252,13 +320,39 @@ export function budgeted(parts: BudgetedParts): ToolResult {
   const maxBytes = parts.maxBytes ?? configuredMaxBytes;
   const detail = parts.detail ?? [];
 
+  // The trim notice is reserved before anything is laid out, not charged after.
+  // Charging it afterwards is what it looked like it needed, and that is still
+  // one fragment too late: a summary truncated to exactly fill the budget left
+  // no room for the sentence saying it had been truncated, so the result went
+  // over by the length of its own announcement.
+  //
+  // The reserve is the longest notice this call could produce, which is known
+  // up front: `omitted` can be no larger than `detail.length`, and the hint is
+  // fixed. So it is an exact upper bound rather than a guess, and the cost when
+  // nothing is trimmed is a hundred-odd bytes of headroom.
+  const worstNotice =
+    `[Result budget: ${detail.length} of ${detail.length} detail ` +
+    `${detail.length === 1 ? "section" : "sections"} omitted to stay under ` +
+    `${maxBytes} bytes.${parts.hint ? ` ${parts.hint}` : ""}]`;
+
+  // A structured payload has a floor: `{"total":…,"returned":…,"omitted":…,
+  // "indices":[]}` is around fifty bytes with nothing in it, and a tool that
+  // declares an `outputSchema` may not omit it. Leaving the text free to spend
+  // the last byte therefore guaranteed an overrun of exactly that floor. The
+  // reserve is what makes the ceiling honest for the five schema tools.
+  const structuredReserve = parts.structured ? STRUCTURED_RESERVE : 0;
+  const layoutBudget = Math.max(
+    0,
+    maxBytes - bytes(worstNotice) - structuredReserve
+  );
+
   const content: TextFragment[] = [];
   let used = 0;
   let truncatedSummary = false;
 
   for (const fragment of parts.summary) {
     const size = bytes(fragment.text);
-    if (used + size <= maxBytes) {
+    if (used + size <= layoutBudget) {
       content.push(fragment);
       used += size;
       continue;
@@ -268,7 +362,7 @@ export function budgeted(parts: BudgetedParts): ToolResult {
     // 40-byte stub of a sentence reads as data and is worse than its absence;
     // `truncatedSummary` below is what keeps that honest, so the result still
     // says the summary did not fit.
-    const room = maxBytes - used;
+    const room = layoutBudget - used;
     if (room > 200) {
       const cut = truncateTo(fragment.text, room);
       content.push(textFragment(cut));
@@ -280,7 +374,7 @@ export function budgeted(parts: BudgetedParts): ToolResult {
   let included = 0;
   for (const fragment of detail) {
     const size = bytes(fragment.text);
-    if (used + size > maxBytes) break;
+    if (used + size > layoutBudget) break;
     content.push(fragment);
     used += size;
     included += 1;
@@ -296,16 +390,61 @@ export function budgeted(parts: BudgetedParts): ToolResult {
           } omitted`
         : "the summary was truncated";
 
-    content.push(
-      textFragment(
-        `[Result budget: ${what} to stay under ${maxBytes} bytes.` +
-          `${parts.hint ? ` ${parts.hint}` : ""}]`
-      )
+    const notice = textFragment(
+      `[Result budget: ${what} to stay under ${maxBytes} bytes.` +
+        `${parts.hint ? ` ${parts.hint}` : ""}]`
     );
+    content.push(notice);
+    // Charged, which it was not: the fragment was pushed without touching
+    // `used`, so a result that had just filled the budget went over by the
+    // length of its own trim announcement, and the structured callback below
+    // was then handed room that had already been spent.
+    used += bytes(notice.text);
   }
 
   if (!parts.structured) return { content };
 
-  const structuredContent = parts.structured(Math.max(0, maxBytes - used));
-  return structuredContent ? { content, structuredContent } : { content };
+  const room = Math.max(0, maxBytes - used);
+  const structuredContent = parts.structured(room);
+  if (!structuredContent) return { content };
+
+  // Verified rather than trusted. A callback that fits only *part* of what it
+  // returns overruns by whatever it did not measure, and this function had no
+  // way to notice: `esql_query` fitted its rows and emitted the column list
+  // beside them, which on a live 800-field index was 68 691 bytes against a
+  // 32 768-byte ceiling.
+  //
+  // The payload is kept even when it overruns, because dropping it is worse:
+  // the SDK rejects a *successful* result that omits `structuredContent` once
+  // the tool declares an `outputSchema`, so a large answer would become a
+  // protocol error instead of a large answer. What changes is that the overrun
+  // stops being silent — the operator gets the diagnostic, and the model is
+  // told the result exceeded its ceiling so it can ask something narrower.
+  const structuredBytes = bytes(JSON.stringify(structuredContent));
+  if (structuredBytes > room) {
+    // Two audiences, two thresholds. The operator hears about any overrun,
+    // because a callback that does not fit what it returns is a bug in that
+    // callback whatever its size. The model hears about it only when the
+    // overrun is worth the bytes the sentence costs — announcing a fifty-byte
+    // overshoot in two hundred bytes of prose makes the result larger, not
+    // smaller, and it is the 68 KB case this is for.
+    //
+    // stderr, never stdout: stdout carries the MCP protocol.
+    console.error(
+      `Structured payload is ${structuredBytes} bytes for ${room} bytes of room; ` +
+        `this tool's structured callback is not fitting everything it returns.`
+    );
+
+    if (structuredBytes - room > STRUCTURED_OVERRUN_WORTH_SAYING) {
+      content.push(
+        textFragment(
+          `[Result budget: the structured payload is ${structuredBytes} bytes, past ` +
+            `the ${maxBytes}-byte ceiling for one result. Ask a narrower question — ` +
+            `fewer columns, fewer rows — if that matters here.]`
+        )
+      );
+    }
+  }
+
+  return { content, structuredContent };
 }

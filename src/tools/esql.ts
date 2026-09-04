@@ -76,6 +76,42 @@ function renderCell(value: unknown): string {
 }
 
 /**
+ * How much of the column list the headline may spend.
+ *
+ * Measured: `FROM idx | KEEP *` on a live 800-field index rendered a 30 KB
+ * header, and because the headline is a summary fragment the budget kept it and
+ * dropped every row — an answer that named the columns and showed none of the
+ * data.
+ */
+const HEADER_MAX_BYTES = 1_500;
+
+/** The column list as `name:type`, cut to `HEADER_MAX_BYTES` with a count. */
+function describeColumns(
+  columns: { name: string; type: string }[]
+): string {
+  const shown: string[] = [];
+  let used = 0;
+
+  for (const column of columns) {
+    const piece = `${column.name}:${column.type}`;
+    const size = Buffer.byteLength(piece, "utf8") + 2;
+    if (used + size > HEADER_MAX_BYTES && shown.length > 0) break;
+    shown.push(piece);
+    used += size;
+  }
+
+  const rest = columns.length - shown.length;
+  return (
+    shown.join("  ") +
+    (rest > 0
+      ? `
+… and ${rest} more column${rest === 1 ? "" : "s"} not named here. ` +
+        `KEEP the ones you need, or STATS over them, to get an answer that fits.`
+      : "")
+  );
+}
+
+/**
  * The table as aligned rows, chunked.
  *
  * Alignment is computed per fragment rather than across the whole table, and
@@ -145,7 +181,11 @@ export async function esqlQuery(
     const columns = response.columns ?? [];
     const rows = response.values ?? [];
 
-    const header = columns.map((column) => `${column.name}:${column.type}`).join("  ");
+    // The header is a *summary* fragment, so the budget never trims it — which
+    // means a wide result spent the whole ceiling naming columns and returned
+    // no data at all. Bounded here instead: enough columns to see the shape of
+    // the answer, and a count for the rest.
+    const header = describeColumns(columns);
     const cells = rows.map((row) => row.map((value) => renderCell(value)));
 
     let headline =
@@ -179,9 +219,31 @@ export async function esqlQuery(
       // point of the structured half is that a parser need not undo a display
       // decision.
       structured: (room) => {
-        const { included, omitted } = fitRecords(rows, room);
-        return {
+        // Columns first, and they are fitted too. They used to go out whole
+        // beside fitted rows, which measured 68 691 bytes on a live 800-field
+        // index against a 32 768-byte ceiling — the budget's one guarantee,
+        // defeated by the half of the payload nobody measured.
+        const { included: keptColumns, omitted: columnsOmitted } = fitRecords(
           columns,
+          room
+        );
+        const columnBytes = Buffer.byteLength(
+          JSON.stringify(keptColumns),
+          "utf8"
+        );
+
+        // A row is an array positioned against `columns`. With the column list
+        // cut, every value in every row becomes ambiguous — so the rows go
+        // rather than arrive mislabelled, and `columnsOmitted` says why. The
+        // table is still in the text, which is what the model reads.
+        const { included, omitted } =
+          columnsOmitted > 0
+            ? { included: [] as typeof rows, omitted: rows.length }
+            : fitRecords(rows, Math.max(0, room - columnBytes));
+
+        return {
+          columns: keptColumns,
+          columnsOmitted,
           rows: included,
           total: rows.length,
           returned: included.length,

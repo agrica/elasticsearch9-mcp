@@ -1,6 +1,6 @@
 import { Client } from "@elastic/elasticsearch";
 import { textFragment, toolError, type ToolResult } from "../toolResult.js";
-import { budgeted } from "../outputBudget.js";
+import { budgeted, chunkedLines } from "../outputBudget.js";
 
 /**
  * An index's settings. `refresh_interval`, `number_of_replicas` and
@@ -76,14 +76,29 @@ export async function getClusterSettings(
       };
     }
 
-    return {
-      content: [
+    // Budgeted, and this was the ninth tool of the class the second pass was
+    // meant to catch. It was listed as "fixed-size by construction", which it
+    // is not: its size is the number of settings an operator has overridden,
+    // and `flat_settings` makes every key a full dotted path. Two whole blobs
+    // in two fragments is also the all-or-nothing shape — over budget, both
+    // would have been dropped and the answer would have been an apology.
+    const persistentCount = Object.keys(persistent ?? {}).length;
+    const transientCount = Object.keys(transient ?? {}).length;
+
+    return budgeted({
+      summary: [
         textFragment(
-          `Persistent: ${JSON.stringify(persistent ?? {}, null, 2)}`
+          `${persistentCount} persistent and ${transientCount} transient ` +
+            `cluster ${persistentCount + transientCount === 1 ? "setting" : "settings"} ` +
+            `are overridden.`
         ),
-        textFragment(`Transient: ${JSON.stringify(transient ?? {}, null, 2)}`),
       ],
-    };
+      detail: [
+        ...chunkedLines(`Persistent: ${JSON.stringify(persistent ?? {}, null, 2)}`),
+        ...chunkedLines(`Transient: ${JSON.stringify(transient ?? {}, null, 2)}`),
+      ],
+      hint: "Read one setting on the cluster directly if the listing is too large to return.",
+    });
   } catch (error) {
     return toolError("Get cluster settings failed", error);
   }

@@ -110,5 +110,11 @@ export const ESQL_QUERY_OUTPUT = {
   returned: z.number(),
   omitted: z.number(),
   columns: z.array(z.object({ name: z.string(), type: z.string() })),
+  // A wide result can exhaust the byte budget on the column list alone —
+  // measured on a live 800-field index, `KEEP *` returned 68 691 bytes of
+  // columns against a 32 768-byte ceiling. When that happens the rows are
+  // dropped rather than sent half-described: a row is an array positioned
+  // against `columns`, so a truncated column list makes every value ambiguous.
+  columnsOmitted: z.number(),
   rows: z.array(z.array(z.any())),
 };
