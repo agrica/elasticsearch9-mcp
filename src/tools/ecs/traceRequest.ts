@@ -9,6 +9,7 @@ import {
   TIMESTAMP,
   minLevelTerms,
 } from "./fields.js";
+import { hitTotal, totalPhrase } from "../hitTotal.js";
 import { buildLogQuery, type LogFilters } from "./logQuery.js";
 
 /**
@@ -267,7 +268,11 @@ export async function traceRequest(
     });
 
     const { hits, aggregations } = response;
-    const total = typeof hits.total === "number" ? hits.total : hits.total?.value ?? 0;
+    // See src/tools/hitTotal.ts: `.value` is a floor once Elasticsearch
+    // stops counting, and a trace spanning more than 10 000 events is
+    // exactly the one worth being honest about.
+    const matched = hitTotal(hits.total);
+    const total = matched.value;
     const returned = hits.hits.length;
 
     if (total === 0) {
@@ -305,7 +310,7 @@ export async function traceRequest(
 
     const summary = [
       textFragment(
-        total +
+        totalPhrase(matched) +
           " events for " +
           identifier +
           " across " +

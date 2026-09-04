@@ -2,6 +2,7 @@ import { Client, estypes } from "@elastic/elasticsearch";
 import { textFragment, toolError, toolRefusal, type ToolResult } from "../../toolResult.js";
 import { budgeted } from "../../outputBudget.js";
 import { KEYWORD_FIELDS, TEXT_FIELDS, TIMESTAMP } from "./fields.js";
+import { hitTotal, totalCaveat, totalPhrase } from "../hitTotal.js";
 import { buildLogQuery, type LogFilters } from "./logQuery.js";
 
 /** How many distinct error types are reported, and how many services per type. */
@@ -93,12 +94,15 @@ export async function errorSummary(
     const groups = aggregation?.buckets ?? [];
     const others = aggregation?.sum_other_doc_count ?? 0;
 
-    const matched = response.hits.total;
-    const total = typeof matched === "number" ? matched : matched?.value ?? 0;
+    // The worst instance of the capped-total bug: this headline sits above
+    // bucket counts that are *not* capped, so on a busy window it read
+    // "10000 matching events" over buckets summing to millions — a result
+    // contradicting itself with no way to tell which half was wrong.
+    const matched = hitTotal(response.hits.total);
 
     let headline =
-      total + " matching events in " + groups.length + " error type" +
-      (groups.length === 1 ? "" : "s") + ".\nFilters: " + built.described;
+      totalPhrase(matched) + " matching events in " + groups.length + " error type" +
+      (groups.length === 1 ? "" : "s") + totalCaveat(matched) + ".\nFilters: " + built.described;
 
     // The "no silent caps" rule: a truncated list of error types must say it is
     // truncated, or a model reads the tail as absent.

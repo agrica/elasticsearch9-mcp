@@ -2,6 +2,7 @@ import { Client, estypes } from "@elastic/elasticsearch";
 import { textFragment, toolError, toolRefusal, type ToolResult } from "../../toolResult.js";
 import { budgeted } from "../../outputBudget.js";
 import { KEYWORD_FIELDS, RENDERED_FIELDS, STACK_TRACE, TEXT_FIELDS, TIMESTAMP } from "./fields.js";
+import { hitTotal, totalCaveat, totalPhrase } from "../hitTotal.js";
 import { buildLogQuery, type LogFilters } from "./logQuery.js";
 
 /**
@@ -96,14 +97,19 @@ export async function searchLogs(
     });
 
     const { hits } = response;
-    const total = typeof hits.total === "number" ? hits.total : hits.total?.value ?? 0;
+    // Not `.value`: Elasticsearch stops counting at 10 000 and says so
+    // through `relation`, so a busy window was reported as exactly 10 000
+    // matching events. See src/tools/hitTotal.ts.
+    const matched = hitTotal(hits.total);
+    const total = matched.value;
     const returned = hits.hits.length;
 
     const summary = [
       textFragment(
-        total + " matching events, showing the " + returned + " most recent.\n" +
+        totalPhrase(matched) + " matching events, showing the " + returned + " most recent.\n" +
           "Filters: " + built.described + "\n" +
-          "Index pattern: " + indexPattern
+          "Index pattern: " + indexPattern +
+          totalCaveat(matched)
       ),
     ];
 
