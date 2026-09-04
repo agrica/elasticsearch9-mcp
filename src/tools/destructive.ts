@@ -41,6 +41,72 @@ export function rejectBulkTarget(
   return null;
 }
 
+/**
+ * How many concrete indices a target name actually reaches.
+ *
+ * `rejectBulkTarget` refuses a name that *looks* like more than one index — a
+ * wildcard, a comma list, `_all`. An alias contains none of those characters
+ * and reaches every index it covers, so it walks straight through. Measured on
+ * a live 9.1.0 cluster: three indices behind one alias, one `_delete_by_query`
+ * against the alias name, `"deleted": 3` across all three. The guard's own
+ * stated contract — "call this once per index, so each one is a deliberate
+ * decision" — was satisfied on the string and defeated on the cluster.
+ *
+ * Only `delete_by_query` needs this, and that is a finding rather than an
+ * oversight: Elasticsearch refuses the other two itself, verified on the same
+ * cluster. `DELETE /<alias>` answers "matches an alias, specify the
+ * corresponding concrete indices instead"; `DELETE /<alias>/_doc/<id>` answers
+ * "no write index is defined for alias" unless the alias designates one, and a
+ * write index is one index. Pre-flighting those would spend a round trip to
+ * reproduce a refusal the cluster already gives.
+ *
+ * A data stream is deliberately *not* refused. It reaches every backing index
+ * too, but unlike an alias there is no narrower call to redirect the caller to
+ * — a data stream's older backing indices reject writes, so "name one index
+ * instead" would be advice that does not work. It is named in the result
+ * instead, so the blast radius is stated rather than assumed.
+ */
+export type DeleteTarget =
+  | { kind: "index" }
+  | { kind: "alias"; indices: string[] }
+  | { kind: "dataStream"; backingIndices: number };
+
+/** Names listed in a refusal before it starts costing more than it explains. */
+const NAMES_IN_REFUSAL = 10;
+
+function asArray(indices: string | string[] | undefined): string[] {
+  if (indices === undefined) return [];
+  return Array.isArray(indices) ? indices : [indices];
+}
+
+export async function resolveDeleteTarget(
+  esClient: Client,
+  name: string
+): Promise<DeleteTarget> {
+  // 404 means the name does not exist, which is not this guard's business:
+  // letting the request through gives the caller Elasticsearch's own
+  // index_not_found_exception rather than a second opinion about it.
+  const resolved = await esClient.indices.resolveIndex(
+    { name },
+    { ignore: [404] }
+  );
+
+  const alias = resolved.aliases?.[0];
+  if (alias) {
+    return { kind: "alias", indices: asArray(alias.indices as any) };
+  }
+
+  const stream = resolved.data_streams?.[0];
+  if (stream) {
+    return {
+      kind: "dataStream",
+      backingIndices: asArray(stream.backing_indices as any).length,
+    };
+  }
+
+  return { kind: "index" };
+}
+
 export async function deleteIndex(
   esClient: Client,
   index: string
@@ -109,6 +175,22 @@ export async function deleteByQuery(
       return toolRefusal(refusal);
     }
 
+    // The guard above reads the string; this one asks the cluster. See
+    // resolveDeleteTarget: an alias is the way one name reaches many indices
+    // without containing a single character the string check looks for.
+    const target = await resolveDeleteTarget(esClient, index);
+    if (target.kind === "alias" && target.indices.length > 1) {
+      const listed = target.indices.slice(0, NAMES_IN_REFUSAL);
+      const rest = target.indices.length - listed.length;
+      return toolRefusal(
+        `Refusing to act on "${index}": it is an alias covering ` +
+          `${target.indices.length} indices (${listed.join(", ")}` +
+          `${rest > 0 ? `, and ${rest} more` : ""}). Deleting through it would ` +
+          `run against all of them at once. Name one concrete index, so each ` +
+          `one is a deliberate decision.`
+      );
+    }
+
     // wait_for_completion: false, and this is a correctness fix rather than a
     // performance one. Run synchronously, the call blocked until Elasticsearch
     // finished; past the client's request timeout it reported
@@ -126,11 +208,20 @@ export async function deleteByQuery(
 
     const task = response.task;
 
+    // A data stream is one name over many backing indices. It is allowed
+    // through — see resolveDeleteTarget — but the caller is told what it just
+    // started against, because "one index" is what the name looks like.
+    const span =
+      target.kind === "dataStream"
+        ? ` (a data stream over ${target.backingIndices} backing ` +
+          `${target.backingIndices === 1 ? "index" : "indices"}) `
+        : " ";
+
     return {
       content: [
         textFragment(
           task
-            ? `Deletion started on "${index}" as task ${task}. It runs in the background: ` +
+            ? `Deletion started on "${index}"${span}as task ${task}. It runs in the background: ` +
                 `call get_task with this id to see progress, how many documents were ` +
                 `deleted, and any failures. Documents are still being removed until it completes.`
             : `Deletion was accepted for "${index}" but Elasticsearch returned no task id, ` +

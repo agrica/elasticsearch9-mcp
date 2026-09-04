@@ -4,6 +4,7 @@ import { createIndex } from "../src/tools/createIndex.js";
 import { reindex } from "../src/tools/reindex.js";
 import { createIndexTemplate } from "../src/tools/createIndexTemplate.js";
 import { search } from "../src/tools/search.js";
+import { deleteByQuery } from "../src/tools/destructive.js";
 import {
   capture,
   createMockedClient,
@@ -371,5 +372,112 @@ describe("search request integrity", () => {
     const sent = firstRequest(call);
     expect(sent.querystring.scroll).toBeUndefined();
     expect(sent.body?.scroll).toBeUndefined();
+  });
+});
+
+/**
+ * The guard that read the string, and the cluster that disagreed.
+ *
+ * `rejectBulkTarget` refuses a target that *looks* like more than one index —
+ * a wildcard, a comma list, `_all`. An alias contains none of those characters
+ * and reaches every index behind it. Verified on a live 9.1.0 cluster before
+ * this was written: three indices, one alias over them, one `_delete_by_query`
+ * against the alias name, `"deleted": 3`.
+ *
+ * The other two destructive tools need no such check, and that was verified on
+ * the same cluster rather than assumed — `DELETE /<alias>` and
+ * `DELETE /<alias>/_doc/<id>` are both refused by Elasticsearch itself.
+ */
+describe("delete_by_query resolves its target before deleting through it", () => {
+  const RESOLVE = (name: string) => ({ method: "GET", path: `/_resolve/index/${name}` });
+  const DBQ = (name: string) => ({ method: "POST", path: `/${name}/_delete_by_query` });
+
+  it("refuses an alias covering several indices, and names them", async () => {
+    const { client, mock } = createMockedClient();
+    capture(mock, RESOLVE("logs-current"), {
+      indices: [],
+      aliases: [{ name: "logs-current", indices: ["logs-1", "logs-2", "logs-3"] }],
+      data_streams: [],
+    });
+    const attempted = capture(mock, DBQ("logs-current"), { task: "node:1" });
+
+    const result = await deleteByQuery(client, "logs-current", { match_all: {} });
+
+    expect(isFailure(result)).toBe(true);
+    const text = textOf(result);
+    expect(text).toContain("alias covering 3 indices");
+    expect(text).toContain("logs-2");
+    // The point of a refusal is that nothing reached the cluster.
+    expect(attempted.requests).toHaveLength(0);
+  });
+
+  // An alias over one index targets one index, which is exactly what the guard
+  // asks for. Refusing it would make a write alias unusable for no safety gain.
+  it("allows an alias that covers a single index", async () => {
+    const { client, mock } = createMockedClient();
+    capture(mock, RESOLVE("logs-write"), {
+      indices: [],
+      aliases: [{ name: "logs-write", indices: ["logs-000042"] }],
+      data_streams: [],
+    });
+    const attempted = capture(mock, DBQ("logs-write"), { task: "node:1" });
+
+    const result = await deleteByQuery(client, "logs-write", { match_all: {} });
+
+    expect(isFailure(result)).toBe(false);
+    expect(attempted.requests).toHaveLength(1);
+  });
+
+  /**
+   * A data stream reaches every backing index too, and is still allowed: its
+   * older backing indices reject writes, so "name one index instead" would be
+   * advice that does not work. It is named in the result instead.
+   */
+  it("allows a data stream but states what it spans", async () => {
+    const { client, mock } = createMockedClient();
+    capture(mock, RESOLVE("logs-app"), {
+      indices: [],
+      aliases: [],
+      data_streams: [
+        {
+          name: "logs-app",
+          timestamp_field: "@timestamp",
+          backing_indices: [".ds-logs-app-000001", ".ds-logs-app-000002"],
+        },
+      ],
+    });
+    capture(mock, DBQ("logs-app"), { task: "node:1" });
+
+    const text = textOf(await deleteByQuery(client, "logs-app", { match_all: {} }));
+
+    expect(text).toContain("a data stream over 2 backing indices");
+    expect(text).toContain("task node:1");
+  });
+
+  it("says nothing extra about a plain index", async () => {
+    const { client, mock } = createMockedClient();
+    capture(mock, RESOLVE("logs-000042"), {
+      indices: [{ name: "logs-000042", attributes: ["open"] }],
+      aliases: [],
+      data_streams: [],
+    });
+    capture(mock, DBQ("logs-000042"), { task: "node:1" });
+
+    const text = textOf(await deleteByQuery(client, "logs-000042", { match_all: {} }));
+
+    expect(text).toContain('Deletion started on "logs-000042" as task node:1');
+    expect(text).not.toContain("data stream");
+  });
+
+  // A name that does not exist is not this guard's business: Elasticsearch's
+  // own index_not_found_exception is the better answer, so the resolve step
+  // tolerates its 404 and the request goes out.
+  it("lets an unknown name through to the cluster's own error", async () => {
+    const { client, mock } = createMockedClient();
+    const attempted = capture(mock, DBQ("no-such-index"), { task: "node:1" });
+
+    await deleteByQuery(client, "no-such-index", { match_all: {} });
+
+    expect(attempted.requests).toHaveLength(1);
   });
 });

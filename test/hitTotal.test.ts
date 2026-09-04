@@ -145,7 +145,7 @@ describe("the tools that print a total say when it is a floor", () => {
       hits: { total: FLOOR, hits: [hit()] },
     });
 
-    const text = textOf(await search(client, "logs", { match_all: {} }));
+    const text = textOf(await search(client, "logs", { query: { match_all: {} } }));
 
     expect(text).toMatch(/at least 10000/);
   });
