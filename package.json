@@ -30,7 +30,7 @@
     "dist"
   ],
   "scripts": {
-    "build": "tsc && shx chmod +x dist/*.js",
+    "build": "shx rm -rf dist && tsc && shx chmod +x dist/*.js",
     "prepare": "pnpm run build",
     "watch": "tsc --watch",
     "typecheck": "tsc -p tsconfig.test.json",

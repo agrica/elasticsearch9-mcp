@@ -205,7 +205,32 @@ try {
   process.exit(1);
 }
 
-console.log(`Target: ${JSON.stringify(config.urls)}`);
+/**
+ * A node URL with any credentials taken out.
+ *
+ * `ES_HOST` accepts `https://user:password@cluster:9200` — the client does, so
+ * operators use it — and this line printed it verbatim into the terminal, and
+ * into whatever CI log the smoke run happens to write to. The host is the part
+ * worth seeing.
+ */
+function withoutCredentials(url) {
+  try {
+    const parsed = new URL(url);
+    if (parsed.username === "" && parsed.password === "") return url;
+    parsed.username = "";
+    parsed.password = "";
+    return `${parsed.origin}${parsed.pathname === "/" ? "" : parsed.pathname} (credentials hidden)`;
+  } catch {
+    // Not parseable as a URL: zod will refuse it a moment from now, and
+    // printing an unparseable string is safer than printing nothing.
+    return url;
+  }
+}
+
+const targets = (Array.isArray(config.urls) ? config.urls : [config.urls]).map(
+  withoutCredentials
+);
+console.log(`Target: ${JSON.stringify(targets)}`);
 
 // Proves the client accepted this cluster as Elasticsearch: the 9.x product
 // check reads the `x-elastic-product` response header, and a cluster that does

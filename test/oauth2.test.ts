@@ -53,6 +53,10 @@ beforeEach(() => {
 
 afterEach(() => {
   vi.unstubAllGlobals();
+  // Two tests spy on console.error to read what the module logs. Without this
+  // the spy outlives them and silences stderr for every test after, so a module
+  // that started logging a secret would be asserted against a muted console.
+  vi.restoreAllMocks();
 });
 
 describe("createTokenProvider", () => {
