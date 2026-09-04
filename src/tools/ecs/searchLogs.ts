@@ -3,6 +3,7 @@ import { textFragment, toolError, toolRefusal, type ToolResult } from "../../too
 import { budgeted } from "../../outputBudget.js";
 import { KEYWORD_FIELDS, RENDERED_FIELDS, STACK_TRACE, TEXT_FIELDS, TIMESTAMP } from "./fields.js";
 import { hitTotal, totalCaveat, totalPhrase } from "../hitTotal.js";
+import { text, type EcsSource } from "./source.js";
 import { buildLogQuery, type LogFilters } from "./logQuery.js";
 
 /**
@@ -16,24 +17,26 @@ import { buildLogQuery, type LogFilters } from "./logQuery.js";
 export const MAX_LOG_HITS = 100;
 export const DEFAULT_LOG_HITS = 20;
 
-type LogSource = Record<string, unknown>;
+type LogSource = EcsSource;
 
-/** `a.b.c` out of a nested `_source`, since ECS documents may be either shape. */
-function read(source: LogSource, path: string): unknown {
-  if (path in source) return source[path];
 
-  let cursor: unknown = source;
-  for (const segment of path.split(".")) {
-    if (typeof cursor !== "object" || cursor === null) return undefined;
-    cursor = (cursor as Record<string, unknown>)[segment];
-  }
-  return cursor;
-}
-
-function text(source: LogSource, path: string): string {
-  const value = read(source, path);
-  if (value === undefined || value === null) return "";
-  return typeof value === "string" ? value : JSON.stringify(value);
+/**
+ * Where the previous page ends.
+ *
+ * `until` becomes `lte`, not `lt`, so handing back the oldest timestamp shown
+ * asks for a page that *includes* the event the caller has already read — and
+ * on a page whose last few events share a millisecond, several of them. A model
+ * paginating through an incident then sees the boundary event once per page and
+ * has no way to tell a repeat from a recurrence.
+ *
+ * One millisecond earlier is the smallest step the field's resolution allows.
+ * Anything not parseable as a date is passed through: better a bound the caller
+ * can see than a silently adjusted one.
+ */
+function previousPageBound(timestamp: string): string {
+  const parsed = Date.parse(timestamp);
+  if (Number.isNaN(parsed)) return timestamp;
+  return new Date(parsed - 1).toISOString();
 }
 
 /**
@@ -131,8 +134,10 @@ export async function searchLogs(
       detail: hits.hits.map((hit) => textFragment(renderLine(hit, verbose))),
       hint:
         total > returned && oldestTimestamp
-          ? "Lower `limit`, narrow `since`, or ask for the previous page with until=" +
-            oldestTimestamp
+          ? "Lower `limit`, narrow `since`, or ask for the previous page with " +
+            "until=" + previousPageBound(oldestTimestamp) +
+            " (one millisecond before the oldest event shown, because `until` " +
+            "is inclusive)."
           : "Lower `limit` or narrow `since` to return fewer events.",
     });
   } catch (error) {

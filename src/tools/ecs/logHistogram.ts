@@ -3,7 +3,7 @@ import { textFragment, toolError, toolRefusal, type ToolResult } from "../../too
 import { budgeted } from "../../outputBudget.js";
 import { KEYWORD_FIELDS, TIMESTAMP } from "./fields.js";
 import { buildLogQuery, DEFAULT_SINCE, type LogFilters } from "./logQuery.js";
-import { suggestInterval } from "./timeRange.js";
+import { suggestInterval, windowMinutes } from "./timeRange.js";
 
 /** What a histogram may be broken down by, and the field each names. */
 export const BREAKDOWN_FIELDS = {
@@ -18,6 +18,72 @@ export type Breakdown = keyof typeof BREAKDOWN_FIELDS;
 
 /** How many series a breakdown keeps per bucket. Enough to see the shape. */
 const BREAKDOWN_SIZE = 5;
+
+/**
+ * The most buckets a histogram may ask the cluster for.
+ *
+ * `min_doc_count: 0` means every bucket in the window is materialised, empty or
+ * not, so the count is the window divided by the interval and has nothing to do
+ * with how many events there are. `since: "3650d"` with `interval: "1s"` asks
+ * for 315 million of them — the request is rejected by
+ * `search.max_buckets` (10 000 by default) if the operator left that alone, and
+ * is a memory event on the coordinating node if they raised it. Either way the
+ * caller gets a cluster-shaped error about a mistake this tool can see in
+ * arithmetic.
+ *
+ * 10 000 mirrors the cluster's own default rather than inventing a second
+ * limit. `suggestInterval` aims at thirty buckets, so nothing this tool derives
+ * comes close; only an interval the caller supplied can reach it.
+ */
+const MAX_BUCKETS = 10_000;
+
+/** `1s`, `5m`, `2h` — the only widths a fixed_interval accepts here. */
+const INTERVAL = /^(\d+)(ms|s|m|h|d)$/;
+
+const INTERVAL_MINUTES: Record<string, number> = {
+  ms: 1 / 60_000,
+  s: 1 / 60,
+  m: 1,
+  h: 60,
+  d: 1440,
+};
+
+/**
+ * Refuse an interval before the cluster has to.
+ *
+ * Only the pairs that can be counted are refused: the window has to be a
+ * duration this module can measure. An absolute `since` would need the clock,
+ * and a tool that reads the clock is a tool whose tests depend on when they
+ * run — the same line `invertedWindow` draws in `timeRange.ts`.
+ */
+function rejectInterval(interval: string, since: string): string | null {
+  const match = INTERVAL.exec(interval);
+  if (!match) {
+    return (
+      `\`interval\` must be a number and a unit — "30s", "5m", "1h", "1d". ` +
+      `Got "${interval}".`
+    );
+  }
+
+  const width = Number(match[1]) * (INTERVAL_MINUTES[match[2] ?? ""] ?? 0);
+  if (width <= 0) {
+    return `\`interval\` must be greater than zero. Got "${interval}".`;
+  }
+
+  const window = windowMinutes(since);
+  if (window === undefined) return null;
+
+  const buckets = Math.ceil(window / width);
+  if (buckets <= MAX_BUCKETS) return null;
+
+  return (
+    `"${interval}" over "${since}" is ${buckets} buckets, past the ${MAX_BUCKETS} ` +
+    `a histogram returns. Every bucket is materialised whether or not it holds ` +
+    `an event, so this is the width against the window, not the event count. ` +
+    `Widen the interval or shorten \`since\`; leaving \`interval\` unset picks ` +
+    `a width giving about thirty buckets.`
+  );
+}
 
 /**
  * Rows per detail fragment.
@@ -52,6 +118,11 @@ export async function logHistogram(
   const given = (filters.interval ?? "").trim();
   const derived = given.length === 0;
   const interval = derived ? suggestInterval(since) : given;
+
+  if (!derived) {
+    const refusal = rejectInterval(interval, since);
+    if (refusal) return toolRefusal(refusal);
+  }
 
   const histogram: Record<string, unknown> = {
     // `fixed_interval`, not `interval`: the latter was removed in 8.0, so it is

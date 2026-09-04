@@ -23,8 +23,17 @@ export async function getAliases(
       { ignore: [404] }
     );
 
+    // `GET /_alias` answers with *every* index, each carrying an `aliases` key
+    // — empty when it has none. Filtering on the key's presence therefore kept
+    // every index on the cluster, so the friendly branch below was unreachable
+    // except on a cluster with no indices at all, and the summary counted
+    // indices rather than aliased ones. The count is what has to be right: it
+    // is the line that survives a trim.
     const entries = Object.entries(response).filter(
-      ([, value]) => value && typeof value === "object" && "aliases" in value
+      ([, value]) =>
+        value &&
+        typeof value === "object" &&
+        Object.keys((value as { aliases?: object }).aliases ?? {}).length > 0
     );
 
     if (entries.length === 0) {

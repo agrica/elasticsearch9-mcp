@@ -3,6 +3,7 @@ import { textFragment, toolError, toolRefusal, type ToolResult } from "../../too
 import { budgeted } from "../../outputBudget.js";
 import { KEYWORD_FIELDS, TEXT_FIELDS, TIMESTAMP } from "./fields.js";
 import { hitTotal, totalCaveat, totalPhrase } from "../hitTotal.js";
+import { read } from "./source.js";
 import { buildLogQuery, type LogFilters } from "./logQuery.js";
 
 /** How many distinct error types are reported, and how many services per type. */
@@ -32,11 +33,13 @@ type Group = {
 
 function sampleMessage(group: Group): string {
   const source = group.sample?.hits?.hits?.[0]?._source ?? {};
-  const value =
-    source[TEXT_FIELDS.errorMessage] ??
-    source[TEXT_FIELDS.message] ??
-    (source["error"] as Record<string, unknown> | undefined)?.["message"] ??
-    (source["message"] as unknown);
+  // `read` walks a nested `_source` as well as a flattened one, which is what
+  // the two hand-rolled fallbacks below it were doing — badly. The fourth
+  // operand was dead: `TEXT_FIELDS.message` *is* `"message"`, so
+  // `source["message"]` could never be reached past `source[TEXT_FIELDS.message]`,
+  // and the nested `error.message` case was covered while the nested
+  // `message` case was not. One helper answers both. See ./source.ts.
+  const value = read(source, TEXT_FIELDS.errorMessage) ?? read(source, TEXT_FIELDS.message);
 
   if (typeof value !== "string") return "";
   // One line: a sample exists to recognise the error, not to read it. The full

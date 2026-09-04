@@ -35,7 +35,11 @@ export function rejectBulkTarget(
   if (target.includes(",")) {
     return `Refusing to act on a list of ${plural} ("${target}"): call this once per ${noun}, so each one is a deliberate decision.`;
   }
-  if (target === "_all" || target === "*") {
+  // Lowercased, and `*` is not retested here: the wildcard branch above has
+  // already returned for it, so `|| target === "*"` was a line that could not
+  // run. Elasticsearch rejects an uppercase index name, but `_all` is not an
+  // index name — it is an API keyword, and `_ALL` reaches the same API.
+  if (target.toLowerCase() === "_all") {
     return `Refusing to act on "${target}": that is every ${noun} on the cluster.`;
   }
   return null;

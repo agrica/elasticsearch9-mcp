@@ -150,7 +150,30 @@ describe("listIndices", () => {
       // Two rows come back from `_cat/indices` — the backing index and the
       // plain one — and verbose keeps both, so the headline must count two.
       expect(text).toContain("Found 1 data stream and 2 indices");
-      expect(text).toContain("not green: .ds-logs-app-2026.09.03-000001 (yellow)");
+      // Both, under verbose, because both rows are printed: the data stream by
+      // its logical name and the backing index by the name the row carries.
+      expect(text).toContain("logs-app (data stream, yellow)");
+      expect(text).toContain(".ds-logs-app-2026.09.03-000001 (yellow)");
+    });
+
+    /**
+     * The default is where this mattered. A backing index is hidden and named
+     * by a `.ds-` string the caller cannot query, so a red one used to reach
+     * the headline never — while the row below it, which a trim can cut, was
+     * the only place the status appeared. The headline is the line a model
+     * reads first and the line that survives a trim, and it said the cluster
+     * was green.
+     */
+    it("names an unhealthy data stream in the headline without naming its backing index", async () => {
+      const { client, mock } = createMockedClient();
+      capture(mock, CAT_ROUTE, CAT_ROWS);
+      capture(mock, DS_ROUTE, DS_BODY);
+
+      const text = textOf(await listIndices(client, "logs-*"));
+
+      expect(text).toContain("1 not green: logs-app (data stream, yellow)");
+      // Still folded away: the logical name is the one that can be queried.
+      expect(text).not.toContain(".ds-logs-app");
     });
 
     it("hides backing indices by default and says how many it hid", async () => {

@@ -131,21 +131,43 @@ export async function listIndices(
       (index) => index.health !== "green" && index.health !== undefined
     );
 
+    // Data streams are judged too, by their own name.
+    //
+    // The headline used to count only `listed`, so on a data-stream cluster a
+    // red backing index reached it never: hidden by default, and named by a
+    // `.ds-` string the caller cannot query even with `verbose`. The row below
+    // did carry the status — `_data_stream` reports the worst of the backing
+    // indices — but the headline is the line that survives a trim and the line
+    // a model reads first, and it said everything was green.
+    //
+    // Named as data streams rather than as backing indices, for the reason the
+    // rest of this tool folds them away: the logical name is the one that can
+    // be searched, counted and mapped. `_data_stream` answers in upper case
+    // where `_cat/indices` answers in lower, hence the fold.
+    const sickStreams = streams.filter(
+      (stream) =>
+        stream.status !== undefined && stream.status.toLowerCase() !== "green"
+    );
+
     // `listed.length`, not `plain.length`: when `verbose` is on, backing
     // indices are printed below, so the count that opens the sentence has to
-    // agree with the rows and with `unhealthy` (already computed against
-    // `listed`) — otherwise the headline can name a backing index as "not
-    // green" while claiming zero indices exist.
+    // agree with the rows and with `unhealthy` — otherwise the headline can
+    // name a backing index as "not green" while claiming zero indices exist.
     const counted =
       `Found ${streams.length} data stream${streams.length === 1 ? "" : "s"} and ` +
       `${listed.length} ind${listed.length === 1 ? "ex" : "ices"}`;
 
+    const notGreen = [
+      ...sickStreams.map(
+        (stream) => `${stream.name} (data stream, ${stream.status?.toLowerCase()})`
+      ),
+      ...unhealthy.map((index) => `${index.index} (${index.health})`),
+    ];
+
     const baseHeadline =
       counted +
-      (unhealthy.length > 0
-        ? `, ${unhealthy.length} not green: ${unhealthy
-            .map((index) => `${index.index} (${index.health})`)
-            .join(", ")}`
+      (notGreen.length > 0
+        ? `, ${notGreen.length} not green: ${notGreen.join(", ")}`
         : "") +
       (hidden > 0 && !verbose
         ? `\n${hidden} backing ${hidden === 1 ? "index" : "indices"} hidden; ` +

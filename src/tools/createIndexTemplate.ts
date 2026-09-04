@@ -142,7 +142,11 @@ export async function getIndexTemplate(
       .map((template) => {
         const patterns = template.index_template.index_patterns || [];
         const version = template.index_template.version || "Not specified";
-        const priority = template.index_template.priority || "Not specified";
+        // `??`, not `||`: priority 0 is a real value — it is the priority a
+        // template gets when the operator wants every other template to win —
+        // and `||` reported it as "Not specified", which is the one answer that
+        // makes a caller set it again.
+        const priority = template.index_template.priority ?? "Not specified";
 
         const patternsText = Array.isArray(patterns)
           ? patterns.join(", ")

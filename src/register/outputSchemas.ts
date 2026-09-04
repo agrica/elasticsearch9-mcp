@@ -60,6 +60,13 @@ export const LIST_SHARDS_OUTPUT = {
   index: z.string().optional(),
   total: z.number(),
   notStarted: z.number(),
+  // Three counts, not two, because they answer different questions. `total` is
+  // every shard on the cluster; `listed` is how many rows this call set out to
+  // carry, which without `verbose` is the not-started ones; `returned` and
+  // `omitted` split `listed` at the byte budget. Reported as a fraction of
+  // `total`, a healthy cluster read `total: 2190, returned: 0`, which a parser
+  // takes for a result trimmed to nothing.
+  listed: z.number(),
   returned: z.number(),
   omitted: z.number(),
   // Loose, because the row carries `unassigned.reason` — a dotted key, which is

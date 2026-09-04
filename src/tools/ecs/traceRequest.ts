@@ -10,6 +10,7 @@ import {
   minLevelTerms,
 } from "./fields.js";
 import { hitTotal, totalPhrase } from "../hitTotal.js";
+import { text, type EcsSource } from "./source.js";
 import { buildLogQuery, type LogFilters } from "./logQuery.js";
 
 /**
@@ -59,25 +60,8 @@ const FAILURE_TERMS: readonly string[] = minLevelTerms("error") ?? ["ERROR"];
  */
 export const DEFAULT_TRACE_SINCE = "24h";
 
-type TraceSource = Record<string, unknown>;
+type TraceSource = EcsSource;
 
-/** `a.b.c` out of a `_source` that may be nested or flattened. */
-function read(source: TraceSource, path: string): unknown {
-  if (path in source) return source[path];
-
-  let cursor: unknown = source;
-  for (const segment of path.split(".")) {
-    if (typeof cursor !== "object" || cursor === null) return undefined;
-    cursor = (cursor as Record<string, unknown>)[segment];
-  }
-  return cursor;
-}
-
-function text(source: TraceSource, path: string): string {
-  const value = read(source, path);
-  if (value === undefined || value === null) return "";
-  return typeof value === "string" ? value : JSON.stringify(value);
-}
 
 /** The fields a trace line is rendered from. */
 const TRACE_FIELDS: readonly string[] = [
