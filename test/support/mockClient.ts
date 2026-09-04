@@ -232,6 +232,36 @@ export function failEveryRoute(mock: ClientMock): void {
  * cluster message into a usable one has to be given the real message, including
  * the `root_cause` nesting the reason actually arrives in.
  */
+/**
+ * Answer one route with a real HTTP status and a body of your choosing.
+ *
+ * The narrower sibling of `failRouteWith`, for the cases where the status code
+ * itself is the thing under test rather than the error message — chiefly the
+ * five tools that pass `{ ignore: [404] }`. A resolver returning a plain object
+ * is served as 200, so a "not found" fixture written that way exercises none of
+ * the 404 handling it appears to be testing, and a change that dropped `ignore`
+ * would pass it.
+ *
+ * The `ResponseError` must come from the CommonJS copy required at the top of
+ * this file; see the note there for what happens when it does not.
+ */
+export function failRouteWithBody(
+  mock: ClientMock,
+  pattern: { method: string | string[]; path: string },
+  statusCode: number,
+  body: Record<string, unknown>
+): void {
+  mock.add(pattern, () => {
+    return new errors.ResponseError({
+      body,
+      statusCode,
+      headers: {},
+      warnings: null,
+      meta: {},
+    } as never);
+  });
+}
+
 export function failRouteWith(
   mock: ClientMock,
   pattern: { method: string | string[]; path: string },

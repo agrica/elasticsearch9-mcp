@@ -2,7 +2,12 @@ import { describe, expect, it } from "vitest";
 import { withCancellation } from "../src/cancellable.js";
 import { getDocument } from "../src/tools/getDocument.js";
 import { listIndices } from "../src/tools/listIndices.js";
-import { capture, createMockedClient, firstRequest, textOf } from "./support/mockClient.js";
+import {
+  capture,
+  createMockedClient,
+  failRouteWithBody,
+  textOf,
+} from "./support/mockClient.js";
 
 /**
  * Cancellation exists so that a client which stops listening also stops the
@@ -85,12 +90,17 @@ describe("withCancellation", () => {
     // options object here instead of merging into it would drop that — the
     // wrapper would change what "not found" means, and nothing else would say
     // so.
+    //
+    // The fixture has to be a real 404. A resolver returning a plain object is
+    // served as 200, so the previous version of this test exercised none of the
+    // 404 handling it named: dropping `ignore` entirely would have passed it.
     const { client, mock } = createMockedClient();
-    const captured = capture(
-      mock,
-      { method: "GET", path: "/logs/_doc/missing" },
-      { _index: "logs", _id: "missing", found: false }
-    );
+    const route = { method: "GET", path: "/logs/_doc/missing" };
+    failRouteWithBody(mock, route, 404, {
+      _index: "logs",
+      _id: "missing",
+      found: false,
+    });
     const controller = new AbortController();
 
     const result = await getDocument(
@@ -99,7 +109,9 @@ describe("withCancellation", () => {
       "missing"
     );
 
-    expect(firstRequest(captured).path).toBe("/logs/_doc/missing");
+    // The whole point: a 404 that reached the tool as an answer rather than as
+    // an exception, which only happens if the wrapper merged `{ ignore: [404] }`
+    // rather than replacing it.
     expect(textOf(result)).toContain("not found");
     expect(result.isError).toBeUndefined();
   });
