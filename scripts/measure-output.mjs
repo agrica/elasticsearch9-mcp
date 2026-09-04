@@ -43,6 +43,7 @@ import { getDocument } from "../dist/src/tools/getDocument.js";
 import { getAliases } from "../dist/src/tools/aliases.js";
 import { getTask, listTasks } from "../dist/src/tools/tasks.js";
 import { getIndexTemplate } from "../dist/src/tools/createIndexTemplate.js";
+import { getClusterSettings } from "../dist/src/tools/settings.js";
 import { createMapping } from "../dist/src/tools/createMapping.js";
 
 const INFO = {
@@ -461,6 +462,39 @@ measure(
     "logs-2025.09.03",
     0,
     true
+  )
+);
+
+/**
+ * A cluster whose settings have been tuned by hand for years.
+ *
+ * 400 overridden settings is a real shape for a long-lived logging cluster —
+ * allocation filters, watermarks, per-index-pattern ILM overrides — and
+ * `flat_settings: true` makes every key a full dotted path, which is where the
+ * bytes are. This tool was listed as "fixed-size by construction" and left
+ * unbudgeted on that basis; its size is the number of settings an operator has
+ * overridden, which nothing bounds.
+ */
+const clusterSettings = (prefix, count) =>
+  Object.fromEntries(
+    Array.from({ length: count }, (_, i) => [
+      `cluster.routing.allocation.${prefix}.include._tier_preference.rule_${i}`,
+      `data_hot,data_warm,data_cold,data_frozen,rule-${i}`,
+    ])
+  );
+
+measure(
+  "get_cluster_settings, 400 overridden",
+  await getClusterSettings(
+    mockedClient([
+      [
+        "/_cluster/settings",
+        {
+          persistent: clusterSettings("persistent", 300),
+          transient: clusterSettings("transient", 100),
+        },
+      ],
+    ])
   )
 );
 

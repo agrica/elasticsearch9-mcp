@@ -334,3 +334,29 @@ export function resultBytes(result: {
 export function textBytes(result: { content: { text: string }[] }): number {
   return Buffer.byteLength(result.content.map((f) => f.text).join("\n"), "utf8");
 }
+
+/**
+ * A cluster whose settings have been tuned by hand for years.
+ *
+ * 400 overridden settings is a real shape for a long-lived logging cluster —
+ * allocation filters, watermarks, per-pattern overrides — and
+ * `flat_settings: true` makes every key a full dotted path, which is where the
+ * bytes are. `get_cluster_settings` was listed among the tools that are
+ * "fixed-size by construction" and left unbudgeted on that basis; its size is
+ * the number of settings an operator has overridden, which nothing bounds.
+ * Unbudgeted, this fixture rendered 51 487 bytes.
+ */
+export function overriddenSettings(persistent = 300, transient = 100) {
+  const block = (prefix: string, count: number) =>
+    Object.fromEntries(
+      Array.from({ length: count }, (_, i) => [
+        `cluster.routing.allocation.${prefix}.include._tier_preference.rule_${i}`,
+        `data_hot,data_warm,data_cold,data_frozen,rule-${i}`,
+      ])
+    );
+
+  return {
+    persistent: block("persistent", persistent),
+    transient: block("transient", transient),
+  };
+}
