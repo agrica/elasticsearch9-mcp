@@ -4,6 +4,7 @@ import {
   ConfigSchema,
   type ElasticsearchConfigInput,
   createClientOptions,
+  plaintextNodes,
 } from "./config/schema.js";
 import { setResultBudget } from "./outputBudget.js";
 import { createClientSource } from "./auth/clientSource.js";
@@ -179,6 +180,24 @@ export async function createElasticsearchMcpServer(
     `Limits: ${validated.requestTimeoutMs}ms per request, ${validated.maxRetries} retries, ` +
       `${validated.maxResultBytes} bytes per result`
   );
+
+  // Whichever factor is in force, say so when it crosses the network in the
+  // clear. Without this the startup line reads reassuringly — "Auth: OAuth2
+  // client_credentials as … via https://idp" — while the bearer it obtains
+  // goes to the cluster unencrypted on every call, replayable by anyone on
+  // that path for the token's lifetime.
+  const exposed = plaintextNodes(validated.urls);
+  const anyFactor =
+    validated.oauth !== undefined ||
+    validated.apiKey !== "" ||
+    (validated.username !== "" && validated.password !== "");
+
+  if (anyFactor && exposed.length > 0) {
+    console.error(
+      `Auth: WARNING — credentials will cross the network unencrypted to ` +
+        `${exposed.join(", ")}. Use https for anything that is not loopback.`
+    );
+  }
 
   // Which identity this server presents, named out loud. Never the secret, and
   // never the token.

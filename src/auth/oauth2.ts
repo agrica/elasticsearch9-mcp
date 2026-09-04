@@ -154,6 +154,14 @@ export function createTokenProvider(
       method: "POST",
       headers,
       body,
+      // A redirect is a misconfiguration here, and following one defeats the
+      // https check outright: it validates the first hop only, and a 307 or 308
+      // re-sends the POST body — `client_secret` included, under the default
+      // `post` style — to whatever host and scheme the `Location` names.
+      // Measured against two local servers: undici strips the `Authorization`
+      // header across origins but re-sends the body intact. RFC 6749 token
+      // endpoints do not redirect, so this surfaces as the error it is.
+      redirect: "error",
       signal: AbortSignal.timeout(TOKEN_REQUEST_TIMEOUT_MS),
     });
 
