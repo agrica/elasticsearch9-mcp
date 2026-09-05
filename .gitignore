@@ -2,3 +2,6 @@ dist
 node_modules
 .idea
 release-notes.md
+
+# Worktrees live under the repo for convenience; they are checkouts, not content.
+.worktrees/

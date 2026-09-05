@@ -20,6 +20,19 @@ type BulkIndexAction = { index: { _index: string; _id?: string } };
  */
 export const MAX_BULK_DOCUMENTS = 1000;
 
+/**
+ * What an unusable id field holds, said in a word a caller can act on.
+ *
+ * Named rather than interpolated, because interpolating the value is the very
+ * mistake this message is reporting: a `${id}` here would print
+ * "[object Object]" in the explanation of why "[object Object]" is a problem.
+ */
+function describeId(id: unknown): string {
+  if (Array.isArray(id)) return "an array";
+  if (typeof id === "object") return "an object";
+  return `a ${typeof id}`;
+}
+
 export async function bulk(
   esClient: Client,
   index: string,
@@ -42,13 +55,40 @@ export async function bulk(
     // build the ndjson action/document pairs
     const operations: (BulkIndexAction | Record<string, unknown>)[] = [];
 
-    for (const doc of documents) {
+    for (const [position, doc] of documents.entries()) {
       const action: BulkIndexAction = { index: { _index: index } };
 
       // when an idField is given and present on the document, use it as the
       // document id — Elasticsearch ids are strings
       const id = idField ? doc[idField] : undefined;
       if (id !== undefined && id !== null && id !== "") {
+        // The type check is the fix for a silent data loss, not defensive
+        // padding. `doc[idField]` is `unknown` — the schema is
+        // `z.record(z.string(), z.any())` — and this was `String(id)`, which
+        // renders every object as "[object Object]". A composite key, which is
+        // what a caller reaches for when no single field is the id, therefore
+        // gave every document the *same* id: they overwrote one another, a
+        // 1000-document batch left one document on the cluster, and the call
+        // reported 1000 successes because each `index` operation did succeed.
+        //
+        // Refusing rather than falling back to `JSON.stringify`: an object is
+        // not an `_id` the caller chose, and inventing one for them is the same
+        // wrong answer wearing a different hat. A boolean is refused for the
+        // same reason as an object — it can only ever produce two ids.
+        if (
+          typeof id !== "string" &&
+          typeof id !== "number" &&
+          typeof id !== "bigint"
+        ) {
+          return toolRefusal(
+            `Document ${position + 1} has "${idField}" holding ${describeId(id)}, ` +
+              `which cannot be a document _id. Elasticsearch ids are strings, so ` +
+              `every such document would be given the same id and overwrite the ` +
+              `others — silently, since each write succeeds. Point idField at a ` +
+              `field holding a string or a number, or omit it to let ` +
+              `Elasticsearch generate ids.`
+          );
+        }
         action.index._id = String(id);
       }
 

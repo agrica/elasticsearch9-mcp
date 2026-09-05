@@ -17,6 +17,7 @@ pnpm run build        # tsc + chmod +x dist/*.js
 pnpm test             # vitest run - 422 tests, mocked at the client connection layer
 pnpm run test:watch   # vitest in watch mode
 pnpm run typecheck    # tsc --strict over src, test and root files (vitest does NOT type-check)
+pnpm run lint         # oxlint, four rules tsc cannot see - see .oxlintrc.json
 pnpm run watch        # tsc --watch
 
 # The image, as CI builds and checks it:
@@ -34,11 +35,14 @@ ES_HOST=http://localhost:9200 node scripts/smoke.mjs --write smoke-test   # also
 ES_HOST=http://localhost:9200 ES_API_KEY=your-key pnpm run inspector
 ```
 
-There is no linter and no formatter. Three layers of checking, all run in CI:
+There is no formatter, and the linter is four rules wide. Four layers of checking, all run in CI:
 
 1. `pnpm run typecheck` — `tsc --strict`. Note the split: `pnpm run build` uses `tsconfig.json`, which covers only root files plus whatever `index.ts` reaches; `tsconfig.test.json` adds `test/**` and `src/**` explicitly. **vitest transpiles without type-checking**, so a test file's type errors are invisible until `typecheck` runs.
 2. `pnpm test` — vitest against `@elastic/elasticsearch-mock`, intercepting at the client's *connection* layer. That layer matters: the tests assert the request that actually goes on the wire, so they fail when the query DSL does not reach the request body from the tool's top-level fields — a faked client object would accept anything. Verified by mutation: nesting the DSL under the 9.x `body` escape hatch, or reading `docsCount` instead of `docs.count`, makes tests fail.
-3. `pnpm run smoke` — the only check that talks to a real cluster; requires `pnpm run build` first, since it imports the built output.
+3. `pnpm run lint` — `oxlint --type-aware --deny-warnings`. **Four rules, deliberately**, because `tsc` with six hardening flags already is the classic ESLint core: `noUnusedLocals`/`noUnusedParameters` are `no-unused-vars`, `noImplicitReturns` is `consistent-return`, `noFallthroughCasesInSwitch` is `no-fallthrough`. What is configured is the set `tsc` structurally cannot see — `no-console` (stdout carries the protocol, and this was documented and enforced by nothing), `no-floating-promises`, `no-misused-promises`, and `no-base-to-string`, which found the `bulk` id-collision defect that `tsc`, 422 tests and a manual audit all missed. Each rule earned its place by catching something. Do not add a rule because it sounds prudent — the reason this project had no linter for so long is that a default config mostly restates what the compiler already refuses, and noise is what makes a check stop being read.
+
+    Three practical notes. **The type-aware rules are silently inert without `--type-aware`**: oxlint neither applies them nor warns that it did not, so a config change that drops the flag disables them invisibly. **`oxlint` and `oxlint-tsgolint` are pinned exactly**, like `shx`: with `--deny-warnings`, a minor bump adding a correctness rule would fail CI without a code change, and `oxlint-tsgolint`'s version (`7.0.2001`) tracks the TypeScript native port rather than semver. **`scripts/` is excluded** through `ignorePatterns`, for the reason it is outside the build: it is untyped JS, so type-aware rules there report the absence of types rather than a defect, and those files are CLI reporters whose job is printing to stdout.
+4. `pnpm run smoke` — the only check that talks to a real cluster; requires `pnpm run build` first, since it imports the built output.
 
 ## Release & publication
 
@@ -382,6 +386,7 @@ Config is validated lazily: `ConfigSchema.parse()` runs inside `createClientOpti
   - **A wildcard or alias unions the mappings returned.** The response is keyed by the concrete indices it resolved to, so the old `body[index]` lookup found nothing for exactly the callers most likely to want highlighting.
   - Selecting `type === "text"` is what excludes a `dense_vector`, which Elasticsearch cannot highlight — by construction, rather than by a list of excluded types that someone has to maintain.
 - `bulk` uses `refresh: true`, so imported docs are immediately searchable; per-document failures are reported individually rather than failing the call.
+- **`bulk` refuses an `idField` holding anything but a string or a number, and this is a data-loss fix.** `doc[idField]` is `unknown` and the coercion was `String(id)`, so an object-valued id field — a composite key, which is what a caller reaches for when no single field is the id — gave *every* document the id `"[object Object]"`. They overwrote one another: a 1000-document batch left one document on the cluster while the tool reported 1000 successes, because each `index` operation really did succeed. Silent data loss reported as success. Refusing beats falling back to `JSON.stringify`, for the `rejectBulkTarget` reason: an object is not an `_id` the caller chose, and inventing one is the same wrong answer in another form. **Surface change**: a call that used to "succeed" now returns `isError`. Found by `typescript/no-base-to-string` — `tsc`, 422 tests and a manual audit had all missed it, which is the whole argument for the linter existing.
 - `reindex` uses `wait_for_completion: false` and returns a task ID for `GET _tasks/<id>`.
 - **`delete_by_query` does the same, and this is a correctness fix rather than a preference.** Run synchronously it blocked until Elasticsearch finished; past the request timeout it reported `Error: Request timed out` while the cluster carried on deleting — telling the model a destructive operation had failed while it was succeeding, and inviting a retry against a moving target. It returns a task id; the deleted count now lives in the task document, so `get_task` is where it is read. **Surface change:** the result no longer carries a count.
 - `bulk` caps `documents` at `MAX_BULK_DOCUMENTS` (1000) and takes `refresh`, defaulting true. Always-refreshing is right for the small interactive import a model makes — it can verify its own work — and wrong for a bulk load, where forcing a refresh per batch is the expensive part.

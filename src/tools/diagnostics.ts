@@ -39,7 +39,7 @@ export async function explainAllocation(
 
     const explanation = await esClient.cluster.allocationExplain({
       include_disk_info: true,
-      ...(target ?? {}),
+      ...target,
     });
 
     const summary: ToolResult["content"] = [

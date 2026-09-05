@@ -104,6 +104,62 @@ describe("bulk", () => {
     expect(firstRequest(call).body[0]).toEqual({ index: { _index: "orders" } });
   });
 
+  /**
+   * An `idField` naming a field that holds an object used to silently collide
+   * every document onto one `_id`.
+   *
+   * `doc[idField]` is `unknown` — the schema is `z.record(z.string(), z.any())`
+   * — and the coercion was `String(id)`, which renders any object as
+   * "[object Object]". So a composite key, which is exactly what a caller
+   * reaches for when no single field is the id, gave every document the same
+   * id: they overwrote one another, a 1000-document batch left one document on
+   * the cluster, and the tool reported 1000 successes because each individual
+   * `index` operation really did succeed.
+   *
+   * Silent data loss reported as a success is the failure this whole server is
+   * built to avoid. Refusing is right rather than falling back to
+   * `JSON.stringify`: an object is not an `_id` the caller chose, and guessing
+   * one for them is how the wrong answer comes back in another form.
+   */
+  it("refuses an idField holding an object, instead of colliding every _id", async () => {
+    const { client, mock } = createMockedClient();
+    const call = capture(mock, { method: "POST", path: "/_bulk" }, bulkResponse([]));
+
+    const result = await bulk(
+      client,
+      "orders",
+      [
+        { key: { tenant: "a", seq: 1 }, message: "one" },
+        { key: { tenant: "a", seq: 2 }, message: "two" },
+      ],
+      "key"
+    );
+
+    expect(hasErrorFragment(result)).toBe(true);
+    expect(result.isError).toBe(true);
+    expect(textOf(result)).toContain("key");
+    expect(call.requests, "nothing may be indexed under a colliding id").toHaveLength(0);
+  });
+
+  it("refuses an idField holding an array, for the same reason", async () => {
+    const { client, mock } = createMockedClient();
+    const call = capture(mock, { method: "POST", path: "/_bulk" }, bulkResponse([]));
+
+    const result = await bulk(client, "orders", [{ key: [1, 2], message: "one" }], "key");
+
+    expect(result.isError).toBe(true);
+    expect(call.requests).toHaveLength(0);
+  });
+
+  it("still accepts a numeric id, which is a legitimate _id", async () => {
+    const { client, mock } = createMockedClient();
+    const call = capture(mock, { method: "POST", path: "/_bulk" }, bulkResponse([{ index: { _id: "42", status: 201 } }]));
+
+    await bulk(client, "orders", [{ id: 42, message: "one" }], "id");
+
+    expect(firstRequest(call).body[0]).toEqual({ index: { _index: "orders", _id: "42" } });
+  });
+
   it("reports per-document failures individually instead of failing the call", async () => {
     const { client, mock } = createMockedClient();
     capture(

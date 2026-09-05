@@ -60,9 +60,13 @@ function response(
     failures?: { count: number; events?: ReturnType<typeof hit>[] };
   } = {}
 ) {
-  const derived = hits.filter((entry) =>
-    FAILING.test(String(entry._source["log.level"] ?? ""))
-  );
+  const derived = hits.filter((entry) => {
+    // Narrowed rather than coerced: `_source` is `Record<string, unknown>`, so
+    // `String(...)` on a non-string value would silently test the regex against
+    // "[object Object]" and quietly change which hits this fixture derives.
+    const level = entry._source["log.level"];
+    return FAILING.test(typeof level === "string" ? level : "");
+  });
   const failures = options.failures ?? { count: derived.length, events: derived };
 
   return {

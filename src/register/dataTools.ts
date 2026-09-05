@@ -236,7 +236,7 @@ export function registerDataTools(server: McpServer, source: ClientSource): void
         idField: z
           .string()
           .optional()
-          .describe("Field whose value becomes the document _id. Omit to let Elasticsearch generate ids."),
+          .describe("Field whose value becomes the document _id; it must hold a string or a number, and the call is refused otherwise. Omit to let Elasticsearch generate ids."),
 
         refresh: z
           .boolean()
