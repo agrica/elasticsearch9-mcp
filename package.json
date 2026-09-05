@@ -1,6 +1,6 @@
 {
   "name": "@agrica/elasticsearch9-mcp",
-  "version": "0.6.0",
+  "version": "0.7.0",
   "description": "Elasticsearch 9.x MCP Server",
   "keywords": [
     "elasticsearch",

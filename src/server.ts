@@ -142,7 +142,7 @@ export async function createElasticsearchMcpServer(
   // without reading the env of each entry.
   const server = new McpServer({
     name: "mcp-server-elasticsearch9",
-    version: "0.6.0",
+    version: "0.7.0",
     title: validated.instanceLabel
       ? `Elasticsearch 9.x — ${validated.instanceLabel}`
       : "Elasticsearch 9.x",
