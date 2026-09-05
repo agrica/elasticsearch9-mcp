@@ -329,7 +329,11 @@ export function registerDataTools(server: McpServer, source: ClientSource): void
           .optional()
           .describe("Replace a template of the same name. Default false. Replacement is total: read the existing one with get_index_template and pass it back complete, or settings, mappings, aliases and lifecycle you omit are removed.")
       },
-      annotations: { readOnlyHint: false, destructiveHint: true, idempotentHint: true, openWorldHint: true },
+      // Not idempotent: `create: true` goes out unless `overwrite` is set, so
+      // the identical call fails the second time. The same reasoning that
+      // annotates `create_index` false — it is `create_index_template` that
+      // gained the `create: true` guard, and the annotation did not follow.
+      annotations: { readOnlyHint: false, destructiveHint: true, idempotentHint: false, openWorldHint: true },
     },
     async ({ name, indexPatterns, template, priority, version, overwrite }, extra) => call(extra, (es) => createIndexTemplate(es, name, indexPatterns, template, priority, version, overwrite))
   );
