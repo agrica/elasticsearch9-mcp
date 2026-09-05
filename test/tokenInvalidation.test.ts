@@ -71,10 +71,39 @@ describe("the credential is dropped, not re-sent", () => {
     const again = await source();
     expect(again).toBe(first); // memoised per token, as before
 
-    source.rejected?.();
+    source.rejected?.("tok-dead");
 
     const afterRejection = await source();
     expect(afterRejection).not.toBe(first);
+    expect(tokens.calls()).toBe(3);
+  });
+
+  /**
+   * The concurrency case the first version got wrong, end to end.
+   *
+   * `rejected()` took no argument and dropped whatever was cached when it ran.
+   * Two overlapping calls are enough: the slow one comes back 401 carrying a
+   * token a rotation has already replaced, and the drop takes the live token
+   * with it — so the next call fetches again, and under any concurrency at all
+   * the provider never keeps a token.
+   */
+  it("ignores a rejection naming a token that has already been replaced", async () => {
+    const { client } = createMockedClient();
+    const tokens = provider(["tok-a", "tok-b"]);
+    const source = createClientSource(client, tokens);
+
+    await source();
+    // A rotation happens for its own reasons; the source now holds tok-b.
+    source.rejected?.("tok-a");
+    const live = await source();
+    expect(source.tokenInUse?.()).toBe("tok-b");
+
+    // The stale 401 from the first call lands only now, naming the dead token.
+    source.rejected?.("tok-a");
+
+    expect(await source()).toBe(live);
+    // Three: the first, the one after the real rotation, and none for the
+    // stale rejection. A fourth would mean the live token had been dropped.
     expect(tokens.calls()).toBe(3);
   });
 
@@ -109,9 +138,11 @@ describe("clientRunner is what connects the two", () => {
     const { client } = createMockedClient();
     let dropped = 0;
     const source = Object.assign(async () => client, {
-      rejected: () => {
+      rejected: (token: string) => {
+        expect(token).toBe("tok-in-flight");
         dropped += 1;
       },
+      tokenInUse: () => "tok-in-flight",
     });
     const call = clientRunner(source);
 
@@ -128,9 +159,11 @@ describe("clientRunner is what connects the two", () => {
     const { client } = createMockedClient();
     let dropped = 0;
     const source = Object.assign(async () => client, {
-      rejected: () => {
+      rejected: (token: string) => {
+        expect(token).toBe("tok-in-flight");
         dropped += 1;
       },
+      tokenInUse: () => "tok-in-flight",
     });
     const call = clientRunner(source);
 
