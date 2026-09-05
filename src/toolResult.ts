@@ -83,6 +83,41 @@ export function isAuthRejection(error: unknown): boolean {
   return status === 401 || status === 403;
 }
 
+/**
+ * Is this a rejection *of the credential*, as opposed to of the request?
+ *
+ * The distinction the first version did not draw, and it cost a token request
+ * per call. Elasticsearch answers 403 `security_exception` when the identity is
+ * perfectly good and simply lacks a privilege on that index — the commonest
+ * error a read-only key produces. Treating it as a dead bearer dropped the
+ * cached token and fetched an identical one from the provider, which then
+ * failed identically: measured, five calls against an index the token cannot
+ * read made five token requests, and would have made one per call forever.
+ *
+ * 401 is unambiguous — RFC 7235 defines it as "your credential, again or
+ * better". A 403 counts only when the response carries a `WWW-Authenticate`
+ * challenge, which is how an OAuth resource server says `insufficient_scope`
+ * (RFC 6750 §3.1) and is precisely what an Elasticsearch `security_exception`
+ * does not carry. So the challenge header decides, rather than the status
+ * alone.
+ *
+ * The 403 hint in `authChallengeHint` is deliberately *not* narrowed with it:
+ * naming the scope in the message costs nothing and helps whether or not the
+ * credential is at fault. What is narrowed is the side effect.
+ */
+export function isCredentialRejection(error: unknown): boolean {
+  const status = (error as { statusCode?: unknown } | null)?.statusCode;
+  if (status === 401) return true;
+  if (status !== 403) return false;
+
+  const candidate = error as {
+    headers?: Record<string, unknown>;
+    meta?: { headers?: Record<string, unknown> };
+  } | null;
+  const headers = candidate?.headers ?? candidate?.meta?.headers;
+  return typeof headers?.["www-authenticate"] === "string";
+}
+
 function authChallengeHint(error: unknown): string {
   if (!isAuthRejection(error)) return "";
   const status = (error as { statusCode?: unknown }).statusCode;
@@ -147,7 +182,9 @@ export function toolError(context: string, error: unknown): ToolResult {
     isError: true,
     // Not for the model — for `clientRunner`, which drops a credential the
     // cluster has stopped accepting rather than resending it until it expires.
-    ...(isAuthRejection(error) ? { _meta: { [AUTH_REJECTED]: true } } : {}),
+    ...(isCredentialRejection(error)
+      ? { _meta: { [AUTH_REJECTED]: true } }
+      : {}),
   };
 }
 

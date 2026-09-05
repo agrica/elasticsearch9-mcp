@@ -61,6 +61,10 @@ export function clientRunner(source: ClientSource) {
       return toolError("Authentication failed", describeAuthFailure(error));
     }
 
+    // Read here, not after the call: this is the only moment the source's
+    // memoised token is unambiguously the one this request will carry.
+    const tokenUsed = source.tokenInUse?.();
+
     const result = await run(withCancellation(esClient, extra.signal));
 
     // A tool never throws, so a 401 arrives here as an ordinary result. The
@@ -68,7 +72,9 @@ export function clientRunner(source: ClientSource) {
     // `ClientSource.rejected` for why the credential is dropped rather than
     // retried — a retry cannot conjure a missing scope, and a revoked bearer
     // would otherwise be re-sent on every call until its nominal expiry.
-    if (result._meta?.[AUTH_REJECTED] === true) source.rejected?.();
+    if (result._meta?.[AUTH_REJECTED] === true && tokenUsed !== undefined) {
+      source.rejected?.(tokenUsed);
+    }
 
     return result;
   };

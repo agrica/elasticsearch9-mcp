@@ -88,23 +88,41 @@ type TokenResponse = {
   error_description?: unknown;
 };
 
+/** How much provider-written text is worth carrying into a tool result. */
+const MAX_ERROR_DESCRIPTION = 200;
+
 /**
  * What an error at the token endpoint is allowed to say.
  *
- * Only the fields RFC 6749 §5.2 defines, plus the status. The response body is
- * never copied: an identity provider that echoes the request parameters back in
- * its error — several do — would otherwise carry the `client_secret` into a tool
- * result, which is to say into the calling model's context.
+ * The docblock here used to claim the response body is never copied. It was
+ * copied: `error_description` is body, it is free text the provider writes, and
+ * the thing this module says it will not do is exactly what several providers
+ * do with it. Reproduced end to end against a stub issuer that echoes the form
+ * it received — `client_secret=hunter2-…` arrived in the tool result and in the
+ * startup log, from the function whose comment promised it could not.
+ *
+ * Three bounds now, in order of how much they are relied on:
+ *
+ * - **The secret is redacted by identity, not by pattern.** This module holds
+ *   it, so every occurrence can be replaced exactly rather than guessed at. A
+ *   heuristic would be the weaker half of this and is not what carries it.
+ * - **`client_secret=…` and `assertion=…` are scrubbed anyway**, for a provider
+ *   that echoes a *mangled* copy — url-encoded differently, truncated, or the
+ *   value it parsed rather than the one sent — which exact matching misses.
+ * - **The text is capped**, because it is unbounded and lands in the model's
+ *   context. `error`, the RFC 6749 §5.2 code, is a closed vocabulary and is
+ *   carried whole.
  */
 function describeFailure(
   tokenUrl: string,
   status: number,
-  payload: TokenResponse | undefined
+  payload: TokenResponse | undefined,
+  clientSecret: string
 ): string {
   const code = typeof payload?.error === "string" ? payload.error : undefined;
   const detail =
     typeof payload?.error_description === "string"
-      ? payload.error_description
+      ? redactSecrets(payload.error_description, clientSecret)
       : undefined;
 
   return (
@@ -112,6 +130,29 @@ function describeFailure(
     (code ? `: ${code}` : "") +
     (detail ? ` (${detail})` : "")
   );
+}
+
+function redactSecrets(text: string, clientSecret: string): string {
+  let scrubbed = text;
+
+  if (clientSecret.length > 0) {
+    scrubbed = scrubbed.split(clientSecret).join("[redacted]");
+    // And the form-encoded spelling of it, which is what an echo of the request
+    // body carries when the secret holds a `+`, a `/` or a `=`.
+    const encoded = encodeURIComponent(clientSecret);
+    if (encoded !== clientSecret) {
+      scrubbed = scrubbed.split(encoded).join("[redacted]");
+    }
+  }
+
+  scrubbed = scrubbed.replace(
+    /(client_secret|assertion|client_assertion)=[^\s&"']+/gi,
+    "$1=[redacted]"
+  );
+
+  return scrubbed.length > MAX_ERROR_DESCRIPTION
+    ? `${scrubbed.slice(0, MAX_ERROR_DESCRIPTION)}… (truncated)`
+    : scrubbed;
 }
 
 /** Parse a JSON body without letting a malformed one mask the status code. */
@@ -182,7 +223,14 @@ export function createTokenProvider(
     const payload = await readPayload(response);
 
     if (!response.ok) {
-      throw new Error(describeFailure(config.tokenUrl, response.status, payload));
+      throw new Error(
+        describeFailure(
+          config.tokenUrl,
+          response.status,
+          payload,
+          config.clientSecret
+        )
+      );
     }
 
     const token = payload?.access_token;
