@@ -6,6 +6,7 @@ import {
   type ToolResult,
 } from "../toolResult.js";
 import { budgeted } from "../outputBudget.js";
+import { rejectBulkTarget } from "./destructive.js";
 
 /** One ndjson action line of a bulk index operation. */
 type BulkIndexAction = { index: { _index: string; _id?: string } };
@@ -19,6 +20,11 @@ type BulkIndexAction = { index: { _index: string; _id?: string } };
  * is more useful than a timeout halfway through.
  */
 export const MAX_BULK_DOCUMENTS = 1000;
+
+/** "an object", "a boolean" — the refusal below reads as a sentence. */
+function article(kind: string): string {
+  return /^[aeiou]/.test(kind) ? `an ${kind}` : `a ${kind}`;
+}
 
 export async function bulk(
   esClient: Client,
@@ -39,16 +45,46 @@ export async function bulk(
       );
     }
 
+    // The index is guarded like every other write target. `bulk` is in the
+    // always-on set and its action lines carry `_index` per document, so a
+    // wildcard here is not merely refused by the cluster — `_index: "logs-*"`
+    // creates an index literally named `logs-*`, which is worse than an error.
+    const refusal = rejectBulkTarget(index);
+    if (refusal) {
+      return toolRefusal(refusal);
+    }
+
     // build the ndjson action/document pairs
     const operations: (BulkIndexAction | Record<string, unknown>)[] = [];
 
-    for (const doc of documents) {
+    for (const [position, doc] of documents.entries()) {
       const action: BulkIndexAction = { index: { _index: index } };
 
       // when an idField is given and present on the document, use it as the
       // document id — Elasticsearch ids are strings
       const id = idField ? doc[idField] : undefined;
       if (id !== undefined && id !== null && id !== "") {
+        // Refused, not coerced, and this is a data-loss fix. `doc[idField]` is
+        // `unknown`, and `String({})` is `"[object Object]"` — so a composite
+        // key, which is exactly what a caller reaches for when no single field
+        // is the id, gave every document in the batch the same `_id`. They
+        // overwrote one another: a 1000-document import left one document on
+        // the cluster and reported 1000 successes, because each `index`
+        // operation really did succeed. Silent data loss reported as a win.
+        //
+        // Falling back to `JSON.stringify` would be the same wrong answer in
+        // another form — an id the caller did not choose, whose stability
+        // depends on key order. Refusing names the field and the position.
+        if (typeof id !== "string" && typeof id !== "number") {
+          return toolRefusal(
+            `Document ${position + 1} holds ${article(typeof id)} in ` +
+              `"${idField}", and ` +
+              `only a string or a number can be a document id. Every such ` +
+              `document would be given the same generated id and would ` +
+              `overwrite the others, so nothing was sent. Point \`idField\` at ` +
+              `a scalar field, or omit it and let Elasticsearch assign ids.`
+          );
+        }
         action.index._id = String(id);
       }
 
@@ -71,6 +107,22 @@ export async function bulk(
     const items = response.items;
     const failed = items.filter((item) => item.index?.error);
     const successCount = items.length - failed.length;
+
+    // Nothing landed. That is a failed call, not a completed one with a count
+    // of zero: `response.errors` is true, every document was rejected, and a
+    // result without `isError` tells the calling model the import worked. The
+    // partial case stays a success on purpose — some documents are on the
+    // cluster, and the counts say how many.
+    if (successCount === 0 && failed.length > 0) {
+      const first = failed[0]?.index?.error;
+      return toolError(
+        "Bulk import failed",
+        new Error(
+          `All ${failed.length} documents were rejected. First reason: ` +
+            `${first?.type ?? "unknown"} — ${first?.reason ?? "no reason given"}`
+        )
+      );
+    }
 
     const summary: ToolResult["content"] = [
       textFragment(
