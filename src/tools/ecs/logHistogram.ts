@@ -31,9 +31,17 @@ const BREAKDOWN_SIZE = 5;
  * caller gets a cluster-shaped error about a mistake this tool can see in
  * arithmetic.
  *
- * 10 000 mirrors the cluster's own default rather than inventing a second
- * limit. `suggestInterval` aims at thirty buckets, so nothing this tool derives
- * comes close; only an interval the caller supplied can reach it.
+ * 10 000 is this tool's ceiling, not the cluster's, and the difference was
+ * being mis-stated. `search.max_buckets` defaults to **65 536** on 9.x — read
+ * off a live cluster, not remembered — so citing it as the cluster's limit
+ * refused six times more than the cluster would. The real bound is the byte
+ * budget: 10 000 rows of `{time, count}` is roughly 400 KB against 32 KiB, so
+ * 97% of what a caller asked for would be trimmed away and the answer they got
+ * would be the first 3%. Refusing and saying how to ask a smaller question is
+ * the same trade `search`'s size clamp makes.
+ *
+ * `suggestInterval` aims at thirty buckets, so nothing this tool derives comes
+ * close; only an interval the caller supplied can reach it.
  */
 const MAX_BUCKETS = 10_000;
 
@@ -77,11 +85,13 @@ function rejectInterval(interval: string, since: string): string | null {
   if (buckets <= MAX_BUCKETS) return null;
 
   return (
-    `"${interval}" over "${since}" is ${buckets} buckets, past the ${MAX_BUCKETS} ` +
-    `a histogram returns. Every bucket is materialised whether or not it holds ` +
-    `an event, so this is the width against the window, not the event count. ` +
-    `Widen the interval or shorten \`since\`; leaving \`interval\` unset picks ` +
-    `a width giving about thirty buckets.`
+    `"${interval}" over "${since}" is up to ${buckets} buckets, past the ` +
+    `${MAX_BUCKETS} this tool returns. \`min_doc_count: 0\` materialises every ` +
+    `bucket between the first and last matching event whether or not it holds ` +
+    `one, so this is the width against the window, not the event count — and a ` +
+    `result that large is trimmed to a few percent of itself by the byte ` +
+    `budget. Widen the interval or shorten \`since\`; leaving \`interval\` unset ` +
+    `picks a width giving about thirty buckets.`
   );
 }
 

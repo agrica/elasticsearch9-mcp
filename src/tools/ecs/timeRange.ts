@@ -142,9 +142,7 @@ export function invertedWindow(since: string, until: string): string | null {
 function agoMinutes(value: string): number | undefined {
   const trimmed = value.trim();
   if (trimmed === "now") return 0;
-
-  const duration = trimmed.startsWith("now-") ? trimmed.slice(4) : trimmed;
-  return windowMinutes(duration);
+  return windowMinutes(trimmed);
 }
 
 /** An ISO date or epoch-millis bound as a timestamp; anything else undefined. */
@@ -158,9 +156,21 @@ function absoluteMillis(value: string): number | undefined {
   return Number.isNaN(parsed) ? undefined : parsed;
 }
 
-/** How long a window the shorthand describes, in minutes, when it can be told. */
+/**
+ * How long a window the shorthand describes, in minutes, when it can be told.
+ *
+ * `now-2d` counts, and that is the fix rather than a convenience. `resolveBound`
+ * accepts both spellings and turns `2d` into `now-2d`, so the two are the same
+ * request — but this function read only the bare form, and `log_histogram`'s
+ * bucket guard is built on it. So `since: "2d", interval: "1s"` was refused
+ * while `since: "now-2d", interval: "1s"` went straight through to the cluster
+ * and came back a `too_many_buckets_exception` at 172 800. A guard that the
+ * documented alternative spelling walks around is not a guard.
+ */
 export function windowMinutes(since: string): number | undefined {
-  const match = DURATION.exec(since.trim());
+  const trimmed = since.trim();
+  const bare = trimmed.startsWith("now-") ? trimmed.slice(4) : trimmed;
+  const match = DURATION.exec(bare);
   if (!match) return undefined;
 
   const amount = Number(match[1]);

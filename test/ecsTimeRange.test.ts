@@ -97,10 +97,19 @@ describe("windowMinutes", () => {
     expect(windowMinutes("30s")).toBe(0.5);
   });
 
+  it("reads both spellings of the same window", () => {
+    // `resolveBound` turns `1d` into `now-1d`, so the two are one request — but
+    // this read only the bare form, and `log_histogram`'s bucket guard is built
+    // on it. `since: "1d", interval: "1s"` was refused while `since: "now-1d",
+    // interval: "1s"` went through and came back a too_many_buckets_exception.
+    expect(windowMinutes("now-1d")).toBe(1440);
+    expect(windowMinutes("1d")).toBe(1440);
+  });
+
   it("cannot measure what is not a duration", () => {
     // Deliberate: measuring `now-1d/d` or an absolute range needs the clock, and
     // a tool that reads the clock has tests that depend on when they run.
-    expect(windowMinutes("now-1d")).toBeUndefined();
+    expect(windowMinutes("now-1d/d")).toBeUndefined();
     expect(windowMinutes("2026-08-25")).toBeUndefined();
   });
 });
