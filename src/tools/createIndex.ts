@@ -6,7 +6,6 @@ import {
   type ToolResult,
 } from "../toolResult.js";
 import { rejectBulkTarget } from "./destructive.js";
-import { stripRequestParameters } from "./requestFields.js";
 
 export async function createIndex(
   esClient: Client,
@@ -25,10 +24,18 @@ export async function createIndex(
       return toolRefusal(refusal);
     }
 
+    // No strip here, deliberately, where `create_mapping` and `search` need
+    // one. Neither object is *spread* into the request — each is assigned to
+    // its own key — so nothing in them can reach the request path or the
+    // querystring. And `index` is a legitimate top-level key of
+    // `IndicesIndexSettings`: `{"settings":{"index":{"number_of_shards":2}}}`
+    // is the canonical nested spelling, accepted by 9.1.0 and confirmed by
+    // reading the setting back. Stripping it dropped every such block in
+    // silence, which is a settings loss reported as a success.
     const response = await esClient.indices.create({
       index,
-      ...(settings ? { settings: stripRequestParameters(settings) } : {}),
-      ...(mappings ? { mappings: stripRequestParameters(mappings) } : {}),
+      ...(settings ? { settings } : {}),
+      ...(mappings ? { mappings } : {}),
     });
 
     if (response.acknowledged) {

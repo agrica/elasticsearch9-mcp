@@ -4,6 +4,7 @@ import { budgeted } from "../outputBudget.js";
 import { unwrapClient } from "../cancellable.js";
 import { textFieldPaths } from "./mappingFields.js";
 import { stripRequestParameters } from "./requestFields.js";
+import { hitTotal, totalCaveat, totalPhrase } from "./hitTotal.js";
 
 /**
  * A search body: query DSL plus paging, sorting and highlighting.
@@ -157,19 +158,16 @@ export async function search(
       index,
     });
 
-    const from = queryBody.from ?? 0;
+    // Coerced for the reason `size` is, three dozen lines up: the schema is a
+    // free record, so `from: "10"` arrives as a string. Left alone it reached
+    // the arithmetic below and `"10" + 100` is `"10100"` — a paging hint off by
+    // a factor of a hundred, in the sentence whose whole job is to say how to
+    // ask for the next page.
+    const requestedFrom = Number(queryBody.from);
+    const from = Number.isFinite(requestedFrom) ? requestedFrom : 0;
     const { hits, aggregations } = result;
 
-    // `hits.total` is not a count unless it says so. Elasticsearch stops
-    // counting at `track_total_hits`, 10 000 by default, and reports that by
-    // setting `relation` to `gte` — so a query matching three million events
-    // answers `{ value: 10000, relation: "gte" }`. Reading `.value` alone
-    // printed "Total search results: 10000", an exact-looking number wrong by
-    // a factor of 300, and every other cap in this server announces itself.
-    const total =
-      typeof hits.total === "number" ? hits.total : hits.total?.value ?? 0;
-    const totalIsFloor =
-      typeof hits.total === "object" && hits.total?.relation === "gte";
+    const total = hitTotal(hits.total);
 
     const contentFragments = hits.hits.map((hit) => {
       const highlightedFields = hit.highlight ?? {};
@@ -194,13 +192,9 @@ export async function search(
 
     const summary: ToolResult["content"] = [
       textFragment(
-        `Total search results: ${totalIsFloor ? "at least " : ""}${total}, ` +
+        `Total search results: ${totalPhrase(total)}, ` +
           `Displaying ${hits.hits.length} records starting from position ${from}` +
-          (totalIsFloor
-            ? `
-(Elasticsearch stopped counting at ${total}; the real number is higher. ` +
-              `Pass track_total_hits: true in queryBody for an exact count, or use the count tool.)`
-            : "") +
+          totalCaveat(total) +
           (clamped
             ? `\n(size ${requestedSize} was clamped to ${MAX_SEARCH_SIZE}; page with from=${
                 from + MAX_SEARCH_SIZE

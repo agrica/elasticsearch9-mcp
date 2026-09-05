@@ -28,15 +28,50 @@
  */
 const REQUEST_PARAMETERS = new Set([
   "index",
-  "allow_no_indices",
-  "expand_wildcards",
-  "ignore_unavailable",
+  // `body` and `querystring` are not two more entries on this list; they are
+  // the two the list existed to stop and did not. Every other key here is
+  // sorted by the client's accepted-key loop, which each API generates. These
+  // two are read *before* that loop runs and are then skipped by it — in
+  // `search.js`, `params.querystring` and `params.body` are copied at the top
+  // of the function and the loop's own condition is `key !== 'body' && key !==
+  // 'querystring'`.
+  //
+  // What each one does, measured rather than assumed. `querystring` is merged
+  // into the outgoing query string whatever it holds: `{ querystring: {
+  // scroll: "10m" } }` opened a scroll context, which is the exact leak the
+  // `scroll` entry at the `search` call site refuses by name, arrived at from
+  // the other direction. `body` *seeds* the request body, and the loop then
+  // writes the tool's own keys over it — so it does not hijack `query`, and
+  // the first attempt at a test here assumed it did and passed against the
+  // unfixed code. It injects every key the tool did **not** set, which is
+  // worse than it sounds: `{ body: { size: 9999 } }` walks straight past
+  // `MAX_SEARCH_SIZE`, because the clamp reads `queryBody.size` and this is a
+  // different key. Stripping the named parameters while leaving the raw
+  // override open was a guard with a door beside it.
+  "body",
+  "querystring",
   "master_timeout",
   "error_trace",
   "filter_path",
   "human",
   "pretty",
 ]);
+
+/**
+ * The index-resolution parameters, for the tools that write.
+ *
+ * These three are *legitimate* top-level fields of `SearchRequest` — the client
+ * declares all three — so stripping them from a search body removed options the
+ * caller was entitled to, and the type this server exports as `SearchBody` went
+ * on advertising them. They belong on the write path instead, where they widen
+ * what a single named target resolves to and `rejectBulkTarget`'s string check
+ * is the only other thing standing in the way.
+ */
+export const INDEX_RESOLUTION_PARAMETERS = [
+  "allow_no_indices",
+  "expand_wildcards",
+  "ignore_unavailable",
+] as const;
 
 /**
  * The record without the keys that would steer the request.
