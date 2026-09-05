@@ -131,7 +131,7 @@ export function createMockedClient(
     // callback. The signature is the only thing that changed: the recording is
     // still a push and a delegation.
     request(params: any, options: any): any {
-      sentHeaders.push({ ...(params?.headers ?? {}) });
+      sentHeaders.push({ ...params?.headers });
       return (super.request as any)(params, options);
     }
 

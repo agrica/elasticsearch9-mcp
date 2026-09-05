@@ -70,13 +70,23 @@ function response(
     levelsOther?: number;
   } = {}
 ) {
-  const derived = hits.filter((entry) =>
-    FAILING.test(String(entry._source["log.level"] ?? ""))
-  );
+  const derived = hits.filter((entry) => {
+    // Narrowed rather than coerced: `_source` is `Record<string, unknown>`, so
+    // `String(...)` on a non-string value would silently test the regex against
+    // "[object Object]" and quietly change which hits this fixture derives.
+    const level = entry._source["log.level"];
+    return FAILING.test(typeof level === "string" ? level : "");
+  });
   const failures = options.failures ?? { count: derived.length, events: derived };
 
   const stamps = hits
-    .map((entry) => String(entry._source["@timestamp"] ?? ""))
+    // `typeof`, not `String(...)`: `_source` is a loose record, so the value is
+    // `unknown` and `String({})` is "[object Object]" — a fixture that quietly
+    // sorts those instead of timestamps would assert a span nobody wrote.
+    .map((entry) => {
+      const stamp = entry._source["@timestamp"];
+      return typeof stamp === "string" ? stamp : "";
+    })
     .filter((stamp) => stamp !== "")
     .sort();
   const [spanStart, spanEnd] = options.span ?? [stamps[0] ?? "", stamps[stamps.length - 1] ?? ""];

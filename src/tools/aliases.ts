@@ -19,7 +19,7 @@ export async function getAliases(
 ): Promise<ToolResult> {
   try {
     const response = await esClient.indices.getAlias(
-      { ...(index ? { index } : {}) },
+      index ? { index } : {},
       { ignore: [404] }
     );
 

@@ -120,7 +120,14 @@ export function isCredentialRejection(error: unknown): boolean {
 
 function authChallengeHint(error: unknown): string {
   if (!isAuthRejection(error)) return "";
-  const status = (error as { statusCode?: unknown }).statusCode;
+  // Narrowed rather than interpolated. `statusCode` is `unknown` here, and
+  // `${unknown}` in the template below is the same class of defect
+  // `no-base-to-string` found in `bulk` — a value that renders as
+  // "[object Object]" in text a caller reads as fact. The linter flagged it in
+  // the file that owns the error contract, which is the argument for the rule.
+  const raw = (error as { statusCode?: unknown }).statusCode;
+  const status = typeof raw === "number" ? raw : undefined;
+  if (status === undefined) return "";
 
   // `ResponseError` exposes the response headers twice: directly, and through
   // `meta`. Both are read because the direct one is the documented convenience

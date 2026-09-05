@@ -55,6 +55,13 @@ jobs:
       # without type-checking, so this is what keeps the tests type-safe too.
       - run: pnpm run typecheck
 
+      # Four rules `tsc` structurally cannot see — see .oxlintrc.json for why
+      # each one is there. `--type-aware` needs the `oxlint-tsgolint` binary,
+      # which ships as platform optionalDependencies with no postinstall, so it
+      # resolves correctly under the `--ignore-scripts` install above; verified
+      # by wiping node_modules and reinstalling that way.
+      - run: pnpm run lint
+
       - run: pnpm run build
 
       # The suite mocks at the client's Connection layer, so it fails on a wrong

@@ -72,7 +72,28 @@ export function hasExplicitLimit(query: string): boolean {
 function renderCell(value: unknown): string {
   if (value === null || value === undefined) return NULL_CELL;
   if (Array.isArray(value)) return value.map(renderCell).join(", ");
-  return String(value);
+  if (typeof value === "string") return value;
+
+  // The primitives are listed rather than left to a trailing `String(value)`,
+  // because TypeScript does not narrow the negative branch of a `typeof` test
+  // on `unknown` — the fall-through would still be `unknown`, and `String()` on
+  // an object silently yields "[object Object]": a table cell that looks like
+  // data and carries none. `FieldValue` says an object cannot occur here; the
+  // two type/runtime disagreements documented above say the type is not the
+  // last word, so JSON is the readable answer if it ever does.
+  if (
+    typeof value === "number" ||
+    typeof value === "boolean" ||
+    typeof value === "bigint"
+  ) {
+    return String(value);
+  }
+
+  // `JSON.stringify` answers `undefined` for a function or a symbol, neither of
+  // which can arrive from a JSON response — `NULL_CELL` is the honest rendering
+  // if one somehow does, rather than a second coercion that would have the same
+  // problem this branch exists to avoid.
+  return JSON.stringify(value) ?? NULL_CELL;
 }
 
 /**

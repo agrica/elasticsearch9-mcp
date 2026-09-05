@@ -202,7 +202,7 @@ export async function traceRequest(
       // and reading a clause off one needs guarding even where the value cannot
       // be absent. `buildLogQuery` always returns a `bool` container on its
       // success branch; this satisfies the type without pretending otherwise.
-      ...(built.query?.bool ?? {}),
+      ...built.query?.bool,
       should: CORRELATION_FIELDS.map((field) => ({ term: { [field]: identifier } })),
       minimum_should_match: 1,
     },

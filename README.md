@@ -54,7 +54,7 @@ nothing in the agent's context.
 * `search`: run a query DSL search, with highlighting injected over every text field — nested ones included — unless the query brings its own `highlight`
 * `count`: how many documents match, without transferring any
 * `get_document`: fetch one document by id
-* `bulk`: index many documents at once
+* `bulk`: index many documents at once. `idField` must name a field holding a string or a number — see [Surface changes](#surface-changes)
 
 #### Templates
 * `create_index_template`: create or update a composable index template. An existing name is refused unless you pass `overwrite`, because writing a template replaces it whole rather than merging — and `*` as a pattern is refused outright, that being cluster-wide policy.
@@ -564,6 +564,16 @@ because this is what a reader most needs told.
 
 Four earlier changes, kept here because they are still what a returning reader
 asks about:
+
+* **`bulk` now refuses an `idField` that does not hold a string or a number.**
+  It used to coerce with `String(...)`, so a field holding an object — a
+  composite key, which is what you reach for when no single field is the id —
+  gave **every** document the id `"[object Object]"`. They overwrote one
+  another: a 1000-document batch left one document on the cluster, and the tool
+  reported 1000 successful imports, because each individual write really did
+  succeed. If you relied on that call "succeeding", it was losing your data; it
+  now returns an error naming the document and the field. A numeric id still
+  works, and omitting `idField` still lets Elasticsearch generate ids.
 
 * **Eight tools now trim a large answer instead of returning all of it.**
   `get_document`, `get_aliases`, `get_index_template`, `elasticsearch_health`

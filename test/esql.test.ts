@@ -179,6 +179,29 @@ describe("esqlQuery", () => {
     expect(hasErrorFragment(result)).toBe(true);
     expect(result.isError).toBe(true);
   });
+  /**
+   * A cell that is an object renders as its content, not as "[object Object]".
+   *
+   * `EsqlEsqlResult` types a cell as `long | double | string | boolean | null`,
+   * so in theory this cannot happen — but this file already documents two places
+   * where the generated types and the cluster disagree, and the cost of being
+   * wrong is a table cell reading "[object Object]" where the caller expected
+   * data. Found by `typescript/no-base-to-string`, which is the class of defect
+   * `tsc` cannot see: `String(unknown)` is perfectly legal.
+   */
+  it("renders an object cell as its content rather than [object Object]", async () => {
+    const { client, mock } = createMockedClient();
+    capture(mock, { method: "POST", path: "/_query" }, {
+      took: 3,
+      columns: [{ name: "loc", type: "geo_point" }],
+      values: [[{ lat: 48.85, lon: 2.35 }]],
+    });
+
+    const text = textOf(await esqlQuery(client, "FROM places | KEEP loc"));
+
+    expect(text).not.toContain("[object Object]");
+    expect(text).toContain("48.85");
+  });
 });
 
 describe("hasExplicitLimit", () => {
@@ -192,4 +215,5 @@ describe("hasExplicitLimit", () => {
   ])("reads %j as %s", (query, expected) => {
     expect(hasExplicitLimit(query)).toBe(expected);
   });
+
 });

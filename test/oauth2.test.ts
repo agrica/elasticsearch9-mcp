@@ -40,9 +40,23 @@ function stubFetch(): Stub {
   };
 }
 
-/** The body of a captured token request, as parsed form parameters. */
+/**
+ * The body of a captured token request, as parsed form parameters.
+ *
+ * Narrowed rather than cast. `RequestInit["body"]` is `BodyInit | null`, so a
+ * `String(...)` on it would render a Blob or a stream as "[object Object]" and
+ * every `posted.get(...)` below would then be `null` — a test failing for a
+ * reason that has nothing to do with what it asserts. `oauth2.ts` always sends
+ * `URLSearchParams`; if that ever changes, this says so.
+ */
 function formOf(call: { init: RequestInit }): URLSearchParams {
-  return new URLSearchParams(String(call.init.body));
+  const body = call.init.body;
+  if (!(body instanceof URLSearchParams)) {
+    throw new Error(
+      `expected the token request to carry URLSearchParams, got ${typeof body}`
+    );
+  }
+  return body;
 }
 
 let stub: Stub;
@@ -126,12 +140,12 @@ describe("createTokenProvider", () => {
     const posted = formOf(stub.calls[0]!);
     expect(posted.get("client_id")).toBe("mcp-elasticsearch");
     expect(posted.get("client_secret")).toBe("s3cr3t");
-    expect((stub.calls[0]?.init.headers as Record<string, string>).authorization).toBeUndefined();
+    expect((stub.calls[0]!.init.headers as Record<string, string>).authorization).toBeUndefined();
 
     stub.reply({ access_token: "tok", expires_in: 60 });
     await createTokenProvider({ ...CONFIG, authStyle: "basic" }).access();
 
-    const headers = stub.calls[1]?.init.headers as Record<string, string>;
+    const headers = stub.calls[1]!.init.headers as Record<string, string>;
     expect(headers.authorization).toBe(
       `Basic ${Buffer.from("mcp-elasticsearch:s3cr3t").toString("base64")}`
     );
