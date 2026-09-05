@@ -5,7 +5,7 @@ import {
   toolRefusal,
   type ToolResult,
 } from "../toolResult.js";
-import { rejectBulkTarget } from "./destructive.js";
+import { refuseMultiIndexAlias, rejectBulkTarget } from "./destructive.js";
 
 /**
  * What a reindex script is allowed to touch.
@@ -50,6 +50,20 @@ export async function reindex(
 
     const destRefusal = rejectBulkTarget(destIndex);
     if (destRefusal) return toolRefusal(`Destination: ${destRefusal}`);
+
+    // The destination gets the cluster-side check too, for the reason
+    // `delete_by_query` and `create_mapping` do: an alias carries none of the
+    // characters the string check looks for and still reaches many indices.
+    // Only the destination — reindexing *from* a many-index alias is a normal
+    // thing to want, and it is a read. Writing into one is not: Elasticsearch
+    // resolves the alias's write index if it has one and fails confusingly if
+    // it does not, and neither outcome is the index the caller named.
+    const destAlias = await refuseMultiIndexAlias(
+      esClient,
+      destIndex,
+      "Reindexing into it"
+    );
+    if (destAlias) return toolRefusal(`Destination: ${destAlias}`);
 
     const scriptSource = typeof script?.source === "string" ? script.source : "";
     if (CTX_BEYOND_SOURCE.test(scriptSource)) {

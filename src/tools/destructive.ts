@@ -111,6 +111,55 @@ export async function resolveDeleteTarget(
   return { kind: "index" };
 }
 
+/**
+ * The refusal for a name that is an alias over more than one index, or nothing.
+ *
+ * Factored out of `delete_by_query` because it was written there, documented as
+ * a rule, and then applied nowhere else — the same shape as the
+ * `rejectBulkTarget` lapse that let `delete_index_template` take a wildcard for
+ * four releases. `create_mapping` and `reindex`'s destination are writes with
+ * exactly the same reach: measured on 9.1.0, `PUT /<alias>/_mapping` over a
+ * three-index alias added the field to all three, and the tool reported
+ * `Updated mapping for index "<alias>"`.
+ *
+ * `action` names what is being refused, so the sentence reads as the tool's own
+ * — "Writing a mapping through it", "Reindexing into it" — rather than as a
+ * generic guard the caller has to map onto what they asked for.
+ */
+export async function refuseMultiIndexAlias(
+  esClient: Client,
+  name: string,
+  action: string
+): Promise<string | undefined> {
+  return aliasRefusalFor(await resolveDeleteTarget(esClient, name), name, action);
+}
+
+/**
+ * The same refusal, for a caller that has already resolved the name.
+ *
+ * `delete_by_query` reads the resolved target for its own result — a data
+ * stream's backing-index count goes into the sentence it returns — so going
+ * through the async wrapper there would ask `_resolve/index` twice for one
+ * call.
+ */
+export function aliasRefusalFor(
+  target: DeleteTarget,
+  name: string,
+  action: string
+): string | undefined {
+  if (target.kind !== "alias" || target.indices.length <= 1) return undefined;
+
+  const listed = target.indices.slice(0, NAMES_IN_REFUSAL);
+  const rest = target.indices.length - listed.length;
+  return (
+    `Refusing to act on "${name}": it is an alias covering ` +
+    `${target.indices.length} indices (${listed.join(", ")}` +
+    `${rest > 0 ? `, and ${rest} more` : ""}). ${action} would run against ` +
+    `all of them at once. Name one concrete index, so each one is a ` +
+    `deliberate decision.`
+  );
+}
+
 export async function deleteIndex(
   esClient: Client,
   index: string
@@ -183,17 +232,8 @@ export async function deleteByQuery(
     // resolveDeleteTarget: an alias is the way one name reaches many indices
     // without containing a single character the string check looks for.
     const target = await resolveDeleteTarget(esClient, index);
-    if (target.kind === "alias" && target.indices.length > 1) {
-      const listed = target.indices.slice(0, NAMES_IN_REFUSAL);
-      const rest = target.indices.length - listed.length;
-      return toolRefusal(
-        `Refusing to act on "${index}": it is an alias covering ` +
-          `${target.indices.length} indices (${listed.join(", ")}` +
-          `${rest > 0 ? `, and ${rest} more` : ""}). Deleting through it would ` +
-          `run against all of them at once. Name one concrete index, so each ` +
-          `one is a deliberate decision.`
-      );
-    }
+    const aliasRefusal = aliasRefusalFor(target, index, "Deleting through it");
+    if (aliasRefusal) return toolRefusal(aliasRefusal);
 
     // wait_for_completion: false, and this is a correctness fix rather than a
     // performance one. Run synchronously, the call blocked until Elasticsearch
