@@ -4,6 +4,7 @@ import {
   ConfigSchema,
   type ElasticsearchConfigInput,
   createClientOptions,
+  nodesCarryCredentials,
   plaintextNodes,
 } from "./config/schema.js";
 import { setResultBudget } from "./outputBudget.js";
@@ -187,10 +188,18 @@ export async function createElasticsearchMcpServer(
   // goes to the cluster unencrypted on every call, replayable by anyone on
   // that path for the token's lifetime.
   const exposed = plaintextNodes(validated.urls);
+  // Truthiness, not `!== ""`: these three are `string | undefined` on the
+  // validated config, so an unset `apiKey` compared unequal to `""` and made
+  // this true for every configuration — including an unauthenticated cluster,
+  // where the warning named credentials that do not exist. And userinfo in a
+  // node URL is a factor too: it sets none of the other three, so the one
+  // spelling that puts a password on the wire most directly was the one
+  // spelling that produced no warning.
   const anyFactor =
     validated.oauth !== undefined ||
-    validated.apiKey !== "" ||
-    (validated.username !== "" && validated.password !== "");
+    Boolean(validated.apiKey) ||
+    Boolean(validated.username && validated.password) ||
+    nodesCarryCredentials(validated.urls);
 
   if (anyFactor && exposed.length > 0) {
     console.error(

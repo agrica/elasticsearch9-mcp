@@ -58,10 +58,42 @@ function isSecureTokenEndpoint(raw: string): boolean {
  * loopback exception is the same one the token-URL check uses.
  */
 export function plaintextNodes(urls: string[]): string[] {
-  return urls.filter((raw) => {
+  const exposed: string[] = [];
+  for (const raw of urls) {
     try {
       const url = new URL(raw);
-      return url.protocol === "http:" && !LOOPBACK_HOSTS.has(url.hostname);
+      if (url.protocol !== "http:") continue;
+      if (LOOPBACK_HOSTS.has(url.hostname)) continue;
+      // `url.origin`, not `raw`. A node URL may carry its own credentials —
+      // `http://elastic:hunter2@es.internal:9200` is a spelling the client
+      // accepts — and the caller of this function prints what it returns to
+      // stderr. Returning the raw string put the cluster password into the
+      // startup log, from the one warning whose entire subject is a credential
+      // that must not be seen. `origin` is scheme, host and port: everything
+      // the operator needs to recognise the node, and nothing else.
+      exposed.push(url.origin);
+    } catch {
+      continue;
+    }
+  }
+  return exposed;
+}
+
+/**
+ * Whether any node URL carries a credential in its userinfo.
+ *
+ * The inverted twin of the check above. A caller deciding whether a credential
+ * is at stake looks at `apiKey`, `username`/`password` and `oauth` — and an
+ * operator who wrote `http://elastic:hunter2@es.internal:9200` set none of the
+ * three, so the warning stayed silent for the configuration that exposes a
+ * password in the clear most directly. `ES_OAUTH_TOKEN_URL` refuses userinfo
+ * outright; a node URL cannot, because the client has always accepted it.
+ */
+export function nodesCarryCredentials(urls: string[]): boolean {
+  return urls.some((raw) => {
+    try {
+      const url = new URL(raw);
+      return url.username !== "" || url.password !== "";
     } catch {
       return false;
     }
