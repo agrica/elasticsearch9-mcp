@@ -37,7 +37,7 @@ jobs:
       # GitHub's own org against everyone else, and pinning those too would
       # trade a much smaller risk for a rot the repository has no bot to fix.
       # Bump a pin by reading the tag's commit, not by editing the comment.
-      - uses: pnpm/action-setup@0977fd99725f1db4007ccb2928dbb4e90d06cc86 # v6
+      - uses: pnpm/action-setup@73e46992e05b19abd31f2f3c20e0e7370d762115 # v6
 
       - uses: actions/setup-node@v7
         with:
@@ -96,10 +96,10 @@ jobs:
           fi
           echo "OK: every credential-shaped ENV is declared empty."
 
-      - uses: docker/setup-buildx-action@37fe631027851001ddb9b187196cc803df7f5f0e # v4
+      - uses: docker/setup-buildx-action@f87e5991a6d7451dcb8d9637bfbc97413f497069 # v4
 
       - name: Build the image
-        uses: docker/build-push-action@53b7df96c91f9c12dcc8a07bcb9ccacbed38856a # v7
+        uses: docker/build-push-action@c3c9e263c25d99ce0380d002d59b67737d91b0dc # v7
         with:
           context: .
           push: false
