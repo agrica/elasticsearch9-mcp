@@ -229,6 +229,26 @@ describe("createTokenProvider", () => {
     expect(failure, "the secret must never appear in an error message").not.toContain("s3cr3t");
   });
 
+  it("redacts a credential parameter the identity provider echoes back", async () => {
+    // A client assertion is not the configured secret, so splitting on the
+    // secret cannot catch it. Only the parameter pattern in redactSecrets does.
+    stub.reply(
+      {
+        error: "invalid_client",
+        error_description:
+          "rejected request: grant_type=client_credentials&client_assertion=eyJhbGciOi.payload.sig",
+      },
+      401
+    );
+
+    const failure = await createTokenProvider(CONFIG)
+      .access()
+      .catch((error: unknown) => (error instanceof Error ? error.message : String(error)));
+
+    expect(failure).toContain("client_assertion=[redacted]");
+    expect(failure).not.toContain("eyJhbGciOi.payload.sig");
+  });
+
   it("never puts the token or the secret in a log line", async () => {
     const logged: string[] = [];
     vi.spyOn(console, "error").mockImplementation((message: unknown) => {
