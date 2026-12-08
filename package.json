@@ -50,8 +50,8 @@
   "devDependencies": {
     "@elastic/elasticsearch-mock": "^2.1.0",
     "@types/node": "^24.13.3",
-    "oxlint": "1.81.0",
-    "oxlint-tsgolint": "7.0.2001",
+    "oxlint": "1.96.0",
+    "oxlint-tsgolint": "7.0.2009",
     "shx": "0.4.0",
     "typescript": "^7.0.2",
     "vitest": "^4.1.11"
