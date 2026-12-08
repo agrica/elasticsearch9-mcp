@@ -192,7 +192,7 @@ describe("MCP server registration", () => {
 
     expect(pattern?.description).toMatch(/wildcard/i);
     expect(listIndices?.description).not.toMatch(/regex/i);
-    expect(pattern?.description).not.toMatch(/is a regex|support regex|regex pattern/i);
+    expect(pattern?.description).not.toMatch(/\bis a regex|support regex|regex pattern/i);
     await client.close();
   });
 

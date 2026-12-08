@@ -146,7 +146,7 @@ function redactSecrets(text: string, clientSecret: string): string {
   }
 
   scrubbed = scrubbed.replace(
-    /(client_secret|assertion|client_assertion)=[^\s&"']+/gi,
+    /\b(client_secret|assertion|client_assertion)=[^\s&"']+/gi,
     "$1=[redacted]"
   );
 
