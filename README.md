@@ -1,5 +1,14 @@
 # Elasticsearch 9.x MCP Server
 
+[![CI](https://github.com/agrica/elasticsearch9-mcp/actions/workflows/ci.yml/badge.svg?branch=main)](https://github.com/agrica/elasticsearch9-mcp/actions/workflows/ci.yml)
+[![Release](https://github.com/agrica/elasticsearch9-mcp/actions/workflows/release.yml/badge.svg)](https://github.com/agrica/elasticsearch9-mcp/actions/workflows/release.yml)
+[![GitHub release](https://img.shields.io/github/v/release/agrica/elasticsearch9-mcp)](https://github.com/agrica/elasticsearch9-mcp/releases/latest)
+[![Package](https://img.shields.io/badge/GitHub%20Packages-%40agrica%2Felasticsearch9--mcp-blue?logo=github)](https://github.com/agrica/elasticsearch9-mcp/pkgs/npm/elasticsearch9-mcp)
+[![Elasticsearch](https://img.shields.io/badge/Elasticsearch-9.x-005571?logo=elasticsearch)](https://www.elastic.co/guide/en/elasticsearch/reference/current/index.html)
+[![Node.js](https://img.shields.io/badge/Node.js-24%20LTS-339933?logo=nodedotjs&logoColor=white)](.nvmrc)
+[![MCP](https://img.shields.io/badge/MCP-2025--06--18-6E56CF)](https://modelcontextprotocol.io/specification/2025-06-18)
+[![License: MIT](https://img.shields.io/github/license/agrica/elasticsearch9-mcp)](LICENSE)
+
 MCP Server for connecting to your Elasticsearch cluster directly from any MCP Client (like Claude Desktop, Cursor).
 
 > [!IMPORTANT]
