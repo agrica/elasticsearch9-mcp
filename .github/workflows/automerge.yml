@@ -1,0 +1,50 @@
+name: Auto-merge Dependabot
+
+# Turns on GitHub's native auto-merge for Dependabot pull requests, and only
+# for those. GitHub then merges the PR itself once the required checks pass,
+# and does nothing while they are pending or red. Those required checks are
+# `build` and `docker` from ci.yml, set by the `main` ruleset in the
+# repository settings. "Green" is decided there, not here, so this workflow
+# never merges anything on its own authority.
+#
+# Every other PR is merged by a human. So are Dependabot *major* bumps:
+# dependabot.yml already says those need someone to check that the peer
+# ranges and the Node target still line up.
+#
+# The merge method is a merge commit, not a squash. The release notes come
+# from the individual non-merge commits (see release.yml), so a squash would
+# replace the changelog with the PR title.
+#
+# A merge made with GITHUB_TOKEN does not trigger other workflows, so ci.yml
+# does not run again on the push to `main`. Nothing is lost by that. The
+# ruleset requires the branch to be up to date before it merges, so the
+# commit that lands is the one CI already checked.
+
+on:
+  pull_request:
+    types: [opened, reopened, ready_for_review, synchronize]
+
+permissions:
+  contents: write
+  pull-requests: write
+
+jobs:
+  enable:
+    # Dependabot opens its PRs from branches of this repository. Also
+    # requiring that is a second check: a PR from a fork never gets
+    # auto-merge, whoever appears to have opened it.
+    if: >-
+      github.event.pull_request.user.login == 'dependabot[bot]' &&
+      github.event.pull_request.head.repo.full_name == github.repository
+    runs-on: ubuntu-latest
+    steps:
+      - name: Read the Dependabot metadata
+        id: meta
+        uses: dependabot/fetch-metadata@25dd0e34f4fe68f24cc83900b1fe3fe149efef98 # v3.1.0
+
+      - name: Enable auto-merge
+        if: steps.meta.outputs.update-type != 'version-update:semver-major'
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          PR_URL: ${{ github.event.pull_request.html_url }}
+        run: gh pr merge --auto --merge "$PR_URL"
