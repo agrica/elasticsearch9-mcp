@@ -3,7 +3,7 @@ import { textFragment, toolError, toolRefusal, type ToolResult } from "../../too
 import { budgeted } from "../../outputBudget.js";
 import { KEYWORD_FIELDS, TIMESTAMP } from "./fields.js";
 import { buildLogQuery, DEFAULT_SINCE, type LogFilters } from "./logQuery.js";
-import { suggestInterval } from "./timeRange.js";
+import { suggestInterval, windowMinutes } from "./timeRange.js";
 
 /** What a histogram may be broken down by, and the field each names. */
 export const BREAKDOWN_FIELDS = {
@@ -18,6 +18,82 @@ export type Breakdown = keyof typeof BREAKDOWN_FIELDS;
 
 /** How many series a breakdown keeps per bucket. Enough to see the shape. */
 const BREAKDOWN_SIZE = 5;
+
+/**
+ * The most buckets a histogram may ask the cluster for.
+ *
+ * `min_doc_count: 0` means every bucket in the window is materialised, empty or
+ * not, so the count is the window divided by the interval and has nothing to do
+ * with how many events there are. `since: "3650d"` with `interval: "1s"` asks
+ * for 315 million of them — the request is rejected by
+ * `search.max_buckets` (10 000 by default) if the operator left that alone, and
+ * is a memory event on the coordinating node if they raised it. Either way the
+ * caller gets a cluster-shaped error about a mistake this tool can see in
+ * arithmetic.
+ *
+ * 10 000 is this tool's ceiling, not the cluster's, and the difference was
+ * being mis-stated. `search.max_buckets` defaults to **65 536** on 9.x — read
+ * off a live cluster, not remembered — so citing it as the cluster's limit
+ * refused six times more than the cluster would. The real bound is the byte
+ * budget: 10 000 rows of `{time, count}` is roughly 400 KB against 32 KiB, so
+ * 97% of what a caller asked for would be trimmed away and the answer they got
+ * would be the first 3%. Refusing and saying how to ask a smaller question is
+ * the same trade `search`'s size clamp makes.
+ *
+ * `suggestInterval` aims at thirty buckets, so nothing this tool derives comes
+ * close; only an interval the caller supplied can reach it.
+ */
+const MAX_BUCKETS = 10_000;
+
+/** `1s`, `5m`, `2h` — the only widths a fixed_interval accepts here. */
+const INTERVAL = /^(\d+)(ms|s|m|h|d)$/;
+
+const INTERVAL_MINUTES: Record<string, number> = {
+  ms: 1 / 60_000,
+  s: 1 / 60,
+  m: 1,
+  h: 60,
+  d: 1440,
+};
+
+/**
+ * Refuse an interval before the cluster has to.
+ *
+ * Only the pairs that can be counted are refused: the window has to be a
+ * duration this module can measure. An absolute `since` would need the clock,
+ * and a tool that reads the clock is a tool whose tests depend on when they
+ * run — the same line `invertedWindow` draws in `timeRange.ts`.
+ */
+function rejectInterval(interval: string, since: string): string | null {
+  const match = INTERVAL.exec(interval);
+  if (!match) {
+    return (
+      `\`interval\` must be a number and a unit — "30s", "5m", "1h", "1d". ` +
+      `Got "${interval}".`
+    );
+  }
+
+  const width = Number(match[1]) * (INTERVAL_MINUTES[match[2] ?? ""] ?? 0);
+  if (width <= 0) {
+    return `\`interval\` must be greater than zero. Got "${interval}".`;
+  }
+
+  const window = windowMinutes(since);
+  if (window === undefined) return null;
+
+  const buckets = Math.ceil(window / width);
+  if (buckets <= MAX_BUCKETS) return null;
+
+  return (
+    `"${interval}" over "${since}" is up to ${buckets} buckets, past the ` +
+    `${MAX_BUCKETS} this tool returns. \`min_doc_count: 0\` materialises every ` +
+    `bucket between the first and last matching event whether or not it holds ` +
+    `one, so this is the width against the window, not the event count — and a ` +
+    `result that large is trimmed to a few percent of itself by the byte ` +
+    `budget. Widen the interval or shorten \`since\`; leaving \`interval\` unset ` +
+    `picks a width giving about thirty buckets.`
+  );
+}
 
 /**
  * Rows per detail fragment.
@@ -37,7 +113,7 @@ type TimeBucket = {
   key_as_string?: string;
   key: number | string;
   doc_count: number;
-  breakdown?: { buckets?: CountedBucket[] };
+  breakdown?: { buckets?: CountedBucket[]; sum_other_doc_count?: number };
 };
 
 export async function logHistogram(
@@ -52,6 +128,11 @@ export async function logHistogram(
   const given = (filters.interval ?? "").trim();
   const derived = given.length === 0;
   const interval = derived ? suggestInterval(since) : given;
+
+  if (!derived) {
+    const refusal = rejectInterval(interval, since);
+    if (refusal) return toolRefusal(refusal);
+  }
 
   const histogram: Record<string, unknown> = {
     // `fixed_interval`, not `interval`: the latter was removed in 8.0, so it is
@@ -111,12 +192,30 @@ export async function logHistogram(
         ? "\nFirst activity: " + label(first) + ", last: " + label(last)
         : "\nNo events in this window.";
 
+    // The breakdown is a `terms` aggregation capped at BREAKDOWN_SIZE *per time
+    // bucket*, and its residual was not read. A row reading `INFO=100 WARN=20`
+    // over a `doc_count` of 500 left the reader to notice the arithmetic did
+    // not close, and a row whose five values happened to cover everything
+    // looked identical to one that did not. `+N other` makes each row add up on
+    // its own, and the headline says the cap exists at all.
+    let cutBuckets = 0;
     const rows = buckets.map((bucket) => {
+      const other = bucket.breakdown?.sum_other_doc_count ?? 0;
+      if (other > 0) cutBuckets += 1;
+
       const breakdown = (bucket.breakdown?.buckets ?? [])
         .map((entry) => entry.key + "=" + entry.doc_count)
+        .concat(other > 0 ? ["+" + other + " other"] : [])
         .join(" ");
       return label(bucket) + "  " + bucket.doc_count + (breakdown ? "  " + breakdown : "");
     });
+
+    const breakdownNotice =
+      cutBuckets > 0
+        ? "\nEach breakdown lists the " + BREAKDOWN_SIZE + " most common values; " +
+          cutBuckets + (cutBuckets === 1 ? " bucket has" : " buckets have") +
+          " more, counted as `+N other`. Filter to narrow the field."
+        : "";
 
     const lines = [];
     for (let start = 0; start < rows.length; start += ROWS_PER_FRAGMENT) {
@@ -124,7 +223,7 @@ export async function logHistogram(
     }
 
     return budgeted({
-      summary: [textFragment(headline)],
+      summary: [textFragment(headline + breakdownNotice)],
       detail: lines,
       hint: "Pass a wider `interval` or a shorter `since` to return fewer buckets.",
     });

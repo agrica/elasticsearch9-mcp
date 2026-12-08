@@ -11,6 +11,7 @@ import { getAliases } from "../src/tools/aliases.js";
 import { getTask, listTasks } from "../src/tools/tasks.js";
 import { getIndexTemplate } from "../src/tools/createIndexTemplate.js";
 import { getClusterHealth } from "../src/tools/getClusterHealth.js";
+import { getClusterSettings } from "../src/tools/settings.js";
 import { createMapping } from "../src/tools/createMapping.js";
 import { search } from "../src/tools/search.js";
 import { getMappings } from "../src/tools/getMappings.js";
@@ -31,6 +32,7 @@ import {
   resultBytes,
   runningTasks,
   shardsFor,
+  overriddenSettings,
   taskWithFailures,
   textBytes,
 } from "./support/scaleFixtures.js";
@@ -189,7 +191,10 @@ describe("output at cluster scale", () => {
     expect(resultBytes(result)).toBeLessThanOrEqual(CEILING + 300);
     // Each chunk says which slice of the whole it is, so a caller can tell how
     // far the listing got.
-    expect(text).toMatch(/\[1–50 of 2190\]/);
+    // The chunk size is now bounded by bytes as well as by record count, so
+    // the slice is whatever fits rather than always fifty. What the assertion
+    // is about is that each chunk says which slice of the whole it carries.
+    expect(text).toMatch(/\[1–\d+ of 2190\]/);
     expect(text).toContain("detail sections omitted");
   });
 
@@ -516,5 +521,25 @@ describe("output at cluster scale, second pass", () => {
     announcesTheTrim(result);
     // Whether the task finished is the answer; the failure list is detail.
     expect(textOf(result)).toContain("completed");
+  });
+
+  /**
+   * The tenth tool of the class the second pass was meant to catch, and the one
+   * that pass explicitly cleared as "fixed-size by construction". It is not:
+   * its size is the number of settings an operator has overridden, and
+   * `flat_settings: true` makes every key a full dotted path. Unbudgeted, this
+   * fixture rendered 51 487 bytes.
+   */
+  it("keeps get_cluster_settings bounded on 400 overridden settings", async () => {
+    const { client, mock } = createMockedClient();
+    capture(mock, { method: "GET", path: "/_cluster/settings" }, overriddenSettings());
+
+    const result = await getClusterSettings(client);
+
+    expect(resultBytes(result)).toBeLessThanOrEqual(CEILING + 300);
+    announcesTheTrim(result);
+    // The count survives the trim, which is what tells a shortened listing
+    // apart from a complete one.
+    expect(textOf(result)).toContain("300 persistent and 100 transient");
   });
 });

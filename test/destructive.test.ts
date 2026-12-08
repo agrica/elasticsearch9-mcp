@@ -40,6 +40,26 @@ describe("destructive guardrails", () => {
     expect(call.requests).toHaveLength(0);
   });
 
+  /**
+   * `delete_document` was the one destructive tool this table left out, while
+   * CLAUDE.md said the table covered all four. It calls the guard — so this
+   * adds no protection — but an untested guard is one a refactor removes
+   * silently, which is exactly how `delete_index_template` went four releases
+   * without one.
+   */
+  it.each(dangerous)(
+    "delete_document refuses %s without calling the cluster",
+    async (target) => {
+      const { client, mock } = createMockedClient();
+      const call = capture(mock, { method: "DELETE", path: "/*" }, { result: "deleted" });
+
+      const result = await deleteDocument(client, target, "doc-1");
+
+      expect(hasErrorFragment(result)).toBe(true);
+      expect(call.requests, "no request may reach the cluster").toHaveLength(0);
+    }
+  );
+
   // `delete_index_template` is registered in the destructive set, so the same
   // guardrail applies to it. The API it calls takes `Names` — a comma-separated
   // list, wildcards supported — so `*` there deletes every composable template

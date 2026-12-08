@@ -4,6 +4,8 @@ import {
   ConfigSchema,
   type ElasticsearchConfigInput,
   createClientOptions,
+  nodesCarryCredentials,
+  plaintextNodes,
 } from "./config/schema.js";
 import { setResultBudget } from "./outputBudget.js";
 import { createClientSource } from "./auth/clientSource.js";
@@ -140,7 +142,7 @@ export async function createElasticsearchMcpServer(
   // without reading the env of each entry.
   const server = new McpServer({
     name: "mcp-server-elasticsearch9",
-    version: "0.6.0",
+    version: "0.7.0",
     title: validated.instanceLabel
       ? `Elasticsearch 9.x — ${validated.instanceLabel}`
       : "Elasticsearch 9.x",
@@ -179,6 +181,32 @@ export async function createElasticsearchMcpServer(
     `Limits: ${validated.requestTimeoutMs}ms per request, ${validated.maxRetries} retries, ` +
       `${validated.maxResultBytes} bytes per result`
   );
+
+  // Whichever factor is in force, say so when it crosses the network in the
+  // clear. Without this the startup line reads reassuringly — "Auth: OAuth2
+  // client_credentials as … via https://idp" — while the bearer it obtains
+  // goes to the cluster unencrypted on every call, replayable by anyone on
+  // that path for the token's lifetime.
+  const exposed = plaintextNodes(validated.urls);
+  // Truthiness, not `!== ""`: these three are `string | undefined` on the
+  // validated config, so an unset `apiKey` compared unequal to `""` and made
+  // this true for every configuration — including an unauthenticated cluster,
+  // where the warning named credentials that do not exist. And userinfo in a
+  // node URL is a factor too: it sets none of the other three, so the one
+  // spelling that puts a password on the wire most directly was the one
+  // spelling that produced no warning.
+  const anyFactor =
+    validated.oauth !== undefined ||
+    Boolean(validated.apiKey) ||
+    Boolean(validated.username && validated.password) ||
+    nodesCarryCredentials(validated.urls);
+
+  if (anyFactor && exposed.length > 0) {
+    console.error(
+      `Auth: WARNING — credentials will cross the network unencrypted to ` +
+        `${exposed.join(", ")}. Use https for anything that is not loopback.`
+    );
+  }
 
   // Which identity this server presents, named out loud. Never the secret, and
   // never the token.

@@ -29,8 +29,75 @@ function isSecureTokenEndpoint(raw: string): boolean {
     return false;
   }
 
+  // Credentials in the URL are refused, and this is the important half of the
+  // check rather than a tidiness rule. `new URL("https://id:secret@idp/token")`
+  // parses happily and passes the scheme test, and then `fetch` refuses to
+  // construct a request from it with `TypeError: Request cannot be constructed
+  // from a URL that includes credentials: <the whole URL>` — a message that
+  // travels through `clientRunner` into a tool result, so the client secret
+  // ends up in the calling model's context and in the startup log. The client
+  // id and secret have their own variables; there is nothing this spelling can
+  // express that they cannot.
+  if (url.username !== "" || url.password !== "") return false;
+
   if (url.protocol === "https:") return true;
   return url.protocol === "http:" && LOOPBACK_HOSTS.has(url.hostname);
+}
+
+/**
+ * The nodes that would carry a credential in the clear.
+ *
+ * The token-URL rule above goes to real trouble to keep the `client_secret` off
+ * a cleartext hop, and there was no equivalent for the credentials that cross
+ * the network on *every request* — the API key, the basic password, and the
+ * bearer token that `clientSource` attaches. The bearer is the sharper case: a
+ * secret sent once an hour against a token replayable for its whole lifetime.
+ *
+ * A warning rather than a refusal, because `http://localhost:9200` is this
+ * project's documented development endpoint and refusing would break it. The
+ * loopback exception is the same one the token-URL check uses.
+ */
+export function plaintextNodes(urls: string[]): string[] {
+  const exposed: string[] = [];
+  for (const raw of urls) {
+    try {
+      const url = new URL(raw);
+      if (url.protocol !== "http:") continue;
+      if (LOOPBACK_HOSTS.has(url.hostname)) continue;
+      // `url.origin`, not `raw`. A node URL may carry its own credentials —
+      // `http://elastic:hunter2@es.internal:9200` is a spelling the client
+      // accepts — and the caller of this function prints what it returns to
+      // stderr. Returning the raw string put the cluster password into the
+      // startup log, from the one warning whose entire subject is a credential
+      // that must not be seen. `origin` is scheme, host and port: everything
+      // the operator needs to recognise the node, and nothing else.
+      exposed.push(url.origin);
+    } catch {
+      continue;
+    }
+  }
+  return exposed;
+}
+
+/**
+ * Whether any node URL carries a credential in its userinfo.
+ *
+ * The inverted twin of the check above. A caller deciding whether a credential
+ * is at stake looks at `apiKey`, `username`/`password` and `oauth` — and an
+ * operator who wrote `http://elastic:hunter2@es.internal:9200` set none of the
+ * three, so the warning stayed silent for the configuration that exposes a
+ * password in the clear most directly. `ES_OAUTH_TOKEN_URL` refuses userinfo
+ * outright; a node URL cannot, because the client has always accepted it.
+ */
+export function nodesCarryCredentials(urls: string[]): boolean {
+  return urls.some((raw) => {
+    try {
+      const url = new URL(raw);
+      return url.username !== "" || url.password !== "";
+    } catch {
+      return false;
+    }
+  });
 }
 
 /**
@@ -308,6 +375,15 @@ function readNumber(
     console.error(`${name}="${raw}" is below the minimum of ${min}; using the default.`);
     return undefined;
   }
+  // The top of the domain, for the same reason as the bottom. `1e21` is finite
+  // and an integer, so it reached zod, which refuses anything past
+  // `Number.MAX_SAFE_INTEGER` — and a zod refusal here is fatal through
+  // `main()`'s catch. Closing only the low half was the accident this
+  // function's own comment claims to have fixed.
+  if (!Number.isSafeInteger(value)) {
+    console.error(`${name}="${raw}" is too large to be exact; using the default.`);
+    return undefined;
+  }
 
   return value;
 }
@@ -346,6 +422,28 @@ function readFlag(value: string | undefined): boolean {
  * about it, and a file written with `echo` always has one — untrimmed it
  * produces `invalid_client`, an error that says nothing about its cause.
  */
+/**
+ * The basic-auth pair, taken from one tier or the other but never mixed.
+ *
+ * `ES_USERNAME`/`ES_PASSWORD` wins whenever *either* is set, so a half-filled
+ * prefixed pair fails the `username && password` guard downstream rather than
+ * being completed from the ambient environment. Only when neither is set does
+ * the legacy un-prefixed pair apply, and then both halves come from it.
+ */
+function basicAuthFromEnv(): { username: string; password: string } {
+  const prefixedUser = (process.env.ES_USERNAME ?? "").trim();
+  const prefixedPassword = (process.env.ES_PASSWORD ?? "").trim();
+
+  if (prefixedUser !== "" || prefixedPassword !== "") {
+    return { username: prefixedUser, password: prefixedPassword };
+  }
+
+  return {
+    username: (process.env.USERNAME ?? "").trim(),
+    password: (process.env.PASSWORD ?? "").trim(),
+  };
+}
+
 function readOAuthFromEnv(): ElasticsearchConfigInput["oauth"] {
   const secretFile = (process.env.ES_OAUTH_CLIENT_SECRET_FILE ?? "").trim();
 
@@ -364,12 +462,29 @@ function readOAuthFromEnv(): ElasticsearchConfigInput["oauth"] {
   let clientSecret = (process.env.ES_OAUTH_CLIENT_SECRET ?? "").trim();
 
   if (secretFile) {
+    if (clientSecret !== "") {
+      // stderr, never stdout. Silent precedence is how the wrong identity
+      // ships — the rule this module applies to the three auth factors applies
+      // to the two spellings of one secret as well.
+      console.error(
+        "ES_OAUTH_CLIENT_SECRET_FILE is set, so ES_OAUTH_CLIENT_SECRET is ignored."
+      );
+    }
+
     // Throwing is right here, and it is a read failure rather than a validation
     // one: `main()` turns it into `Server error: …` and exits, which is what an
     // unreadable credential deserves. Continuing would mean starting a session
     // that cannot authenticate and cannot say why.
     try {
       clientSecret = fs.readFileSync(secretFile, "utf8").trim();
+      if (clientSecret === "") {
+        // Distinct from "you did not set it", which is what zod would say from
+        // here: the file was found and read, and it is empty. Those call for
+        // different fixes and cost a real debugging session to tell apart.
+        throw new Error(
+          `ES_OAUTH_CLIENT_SECRET_FILE at ${secretFile} is empty; it must hold the client secret.`
+        );
+      }
     } catch (error) {
       throw new Error(
         `Cannot read ES_OAUTH_CLIENT_SECRET_FILE at ${secretFile}: ${
@@ -403,8 +518,14 @@ export function loadConfigFromEnv(): ElasticsearchConfigInput {
   return {
     urls: urls.length > 0 ? urls : [""],
     apiKey: process.env.ES_API_KEY || process.env.API_KEY || "",
-    username: process.env.ES_USERNAME || process.env.USERNAME || "",
-    password: process.env.ES_PASSWORD || process.env.PASSWORD || "",
+    // Resolved as a pair, not field by field. The `username && password` guard
+    // downstream is what neutralises Windows always setting `USERNAME`, and it
+    // only works if the two come from the same tier: an operator who sets
+    // `ES_PASSWORD` and forgets `ES_USERNAME` used to get
+    // `{ username: <their Windows account>, password: <the real one> }`, which
+    // passes the guard and sends the cluster password under an identity nobody
+    // chose. The un-prefixed pair is now the fallback for the pair, or nothing.
+    ...basicAuthFromEnv(),
     caCert: process.env.ES_CA_CERT || process.env.CA_CERT || "",
     adminTools: readFlag(process.env.ES_ADMIN_TOOLS),
     allowDestructive: readFlag(process.env.ES_ALLOW_DESTRUCTIVE),

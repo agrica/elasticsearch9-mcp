@@ -102,8 +102,21 @@ ENV ES_INSTANCE_LABEL=""
 ENV ES_REQUEST_TIMEOUT=""
 ENV ES_MAX_RETRIES=""
 ENV ES_MAX_RESULT_BYTES=""
-# Every tool gate defaults to off: an image pulled and run with no further
-# thought exposes read-and-search tools only.
+# Every tool gate defaults to off, and here is what that does and does not buy.
+#
+# It removes everything that deletes, and every diagnostic. It does NOT leave a
+# read-only server: this comment used to say the default image "exposes
+# read-and-search tools only", and an audit disproved it. The always-on set
+# writes documents (`bulk`), creates indices, and holds three tools that change
+# a cluster irreversibly — `create_mapping` cannot unmake a field or retype one,
+# `reindex` runs a Painless script, `create_index_template` replaces
+# cluster-wide policy. All three are annotated `destructiveHint: true` so a
+# client asks the user first, and all three refuse a wildcard, a comma list and
+# `_all` before sending anything.
+#
+# If a deployment genuinely needs read-only, the credential is where to say so:
+# give the cluster an API key with read privileges. A flag in this image cannot
+# be trusted for that, and no flag here claims to be.
 ENV ES_ADMIN_TOOLS="false"
 ENV ES_ALLOW_DESTRUCTIVE="false"
 ENV ES_ECS_TOOLS="false"

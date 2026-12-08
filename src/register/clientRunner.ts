@@ -1,7 +1,7 @@
 import type { Client } from "@elastic/elasticsearch";
 import type { ClientSource } from "../auth/clientSource.js";
 import { withCancellation } from "../cancellable.js";
-import { toolError, type ToolResult } from "../toolResult.js";
+import { AUTH_REJECTED, toolError, type ToolResult } from "../toolResult.js";
 
 /**
  * What an authentication failure should say.
@@ -61,6 +61,21 @@ export function clientRunner(source: ClientSource) {
       return toolError("Authentication failed", describeAuthFailure(error));
     }
 
-    return run(withCancellation(esClient, extra.signal));
+    // Read here, not after the call: this is the only moment the source's
+    // memoised token is unambiguously the one this request will carry.
+    const tokenUsed = source.tokenInUse?.();
+
+    const result = await run(withCancellation(esClient, extra.signal));
+
+    // A tool never throws, so a 401 arrives here as an ordinary result. The
+    // marker is what makes it legible without matching the message text; see
+    // `ClientSource.rejected` for why the credential is dropped rather than
+    // retried — a retry cannot conjure a missing scope, and a revoked bearer
+    // would otherwise be re-sent on every call until its nominal expiry.
+    if (result._meta?.[AUTH_REJECTED] === true && tokenUsed !== undefined) {
+      source.rejected?.(tokenUsed);
+    }
+
+    return result;
   };
 }

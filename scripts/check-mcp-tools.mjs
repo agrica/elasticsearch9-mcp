@@ -124,19 +124,55 @@ if (unstructured.length > 0) {
   fail(`tools that should declare an output schema do not: ${unstructured.join(", ")}`);
 }
 
-// The default image must expose nothing that deletes. Checking the annotation
-// as well as the name catches a tool that was gated correctly but mis-annotated,
-// and one that slipped into the default set carrying the right hint.
+/**
+ * The default tool set does hold three tools that change a cluster
+ * irreversibly, and this check names them rather than denying them.
+ *
+ * It used to assert that the default image exposed *nothing* destructive, which
+ * was the claim an audit disproved: `create_mapping` cannot remove a field or
+ * change its type once written, `reindex` runs a Painless script against the
+ * cluster, and `create_index_template` replaces cluster-wide policy — none of
+ * them behind a flag, because a server that cannot write is not what this
+ * server is for. Annotating them `destructiveHint: true` is what tells a client
+ * to ask the user first; a check that forbade the annotation was pressure to
+ * keep them mislabelled.
+ *
+ * So the list is exact in both directions, exactly like EXPECTED_TOOLS above. A
+ * fourth destructive tool arriving in the default set still fails here, which
+ * is the half worth having. Anything that *deletes* still belongs behind
+ * ES_ALLOW_DESTRUCTIVE and is absent from the list entirely.
+ */
+const DESTRUCTIVE_BY_DESIGN = ["create_index_template", "create_mapping", "reindex"];
+
 const destructive = (listed.result?.tools ?? [])
   .filter((tool) => tool.annotations?.destructiveHint === true)
-  .map((tool) => tool.name);
-if (destructive.length > 0) {
-  fail(`the default tool set must hold nothing destructive, found: ${destructive.join(", ")}`);
+  .map((tool) => tool.name)
+  .sort();
+
+const unexpectedlyDestructive = destructive.filter((name) => !DESTRUCTIVE_BY_DESIGN.includes(name));
+if (unexpectedlyDestructive.length > 0) {
+  fail(
+    `the default tool set gained a destructive tool: ${unexpectedlyDestructive.join(", ")}. ` +
+      `Gate it behind ES_ALLOW_DESTRUCTIVE, or add it to DESTRUCTIVE_BY_DESIGN here ` +
+      `with the reason it has to be always-on.`
+  );
+}
+
+const unmarked = DESTRUCTIVE_BY_DESIGN.filter((name) => !destructive.includes(name));
+if (unmarked.length > 0) {
+  fail(
+    `these change the cluster irreversibly but no longer declare ` +
+      `destructiveHint: ${unmarked.join(", ")}. That hint is what tells a client ` +
+      `to ask the user before calling them.`
+  );
 }
 
 const readOnly = (listed.result?.tools ?? []).filter(
   (tool) => tool.annotations?.readOnlyHint === true
 ).length;
-console.log(`annotations: ${readOnly} read-only, 0 destructive`);
+console.log(
+  `annotations: ${readOnly} read-only, ${destructive.length} destructive ` +
+    `(${destructive.join(", ")})`
+);
 
 console.log(`OK: ${names.length} tools exposed — ${names.join(", ")}`);

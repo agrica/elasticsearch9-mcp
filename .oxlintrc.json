@@ -1,0 +1,52 @@
+{
+  "$schema": "./node_modules/oxlint/configuration_schema.json",
+
+  // Four rules, and no more. This project had no linter for a reason: `tsc`
+  // with six hardening flags already covers the classic ESLint core — the
+  // `noUnused*`, `noImplicitReturns` and `noFallthroughCasesInSwitch` flags in
+  // tsconfig.json are those rules — so a default config would mostly restate
+  // what the compiler already refuses. What is listed here is the set `tsc`
+  // structurally cannot see. Each one was added because it caught something,
+  // not because it sounded prudent.
+  //
+  // oxlint's own `correctness` category stays at its default (warnings), and CI
+  // runs with `--deny-warnings`, so a new correctness finding fails the build
+  // rather than accumulating unread.
+  "rules": {
+    // The single most load-bearing constraint in this server: stdout carries
+    // the MCP protocol, and one stray `console.log` in a tool corrupts the
+    // JSON-RPC stream and kills the session in a way that is painful to
+    // diagnose. It was documented in CLAUDE.md and enforced by nothing.
+    // `console.error` is the diagnostic channel and is allowed — 19 uses in
+    // src/ and index.ts depend on it.
+    "no-console": ["error", { "allow": ["error"] }],
+
+    // `tsc` cannot see an un-awaited promise. Verified: a floating
+    // `esClient.count(...)` inserted into a tool typechecks with exit 0 and
+    // this rule catches it. In a server whose every tool is async, a missing
+    // `await` means the tool answers before its request completes.
+    "typescript/no-floating-promises": "error",
+    "typescript/no-misused-promises": "error",
+
+    // This one paid for the whole exercise. `bulk` coerced `doc[idField]` —
+    // typed `unknown`, since the zod schema is `z.record(z.string(), z.any())`
+    // — with `String(id)`. An object-valued id field therefore gave every
+    // document the id "[object Object]", so a 1000-document batch indexed one
+    // document a thousand times over and the tool reported 1000 successes.
+    // `tsc`, 422 tests and a manual audit all missed it; this rule found it.
+    "typescript/no-base-to-string": "error"
+  },
+
+  // `scripts/` is deliberately outside the build — tsconfig.json's `include` is
+  // `["*.ts"]`, so those files are plain JS that `tsc` never sees. Running
+  // type-aware rules over untyped JS reports every value as `any` and produces
+  // noise about the absence of types rather than about a defect. They are also
+  // CLI reporters whose entire job is printing to stdout, which the rule above
+  // forbids for good reason in the server. So the lint scope is exactly the
+  // code that is typechecked.
+  //
+  // `test/` is deliberately NOT excluded: it is typechecked (tsconfig.test.json
+  // adds it), and its one console call is a `console.error` that the rule above
+  // allows — so a `console.log` left behind in a test is caught too.
+  "ignorePatterns": ["scripts/**", "dist/**", "node_modules/**"]
+}

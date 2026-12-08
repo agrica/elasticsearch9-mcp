@@ -8,7 +8,7 @@ import {
   levelTerms,
   minLevelTerms,
 } from "./fields.js";
-import { resolveBound } from "./timeRange.js";
+import { invertedWindow, resolveBound } from "./timeRange.js";
 
 /**
  * The filters every tool in this module shares.
@@ -72,6 +72,13 @@ export function buildLogQuery(filters: LogFilters): BuiltQuery {
   if (filters.until !== undefined && filters.until.trim().length > 0) {
     const to = resolveBound(filters.until, "until");
     if (!to.ok) return { ok: false, reason: to.reason };
+
+    // Each bound is valid on its own; the pair can still describe nothing.
+    // See invertedWindow: zero hits from an empty window is the answer a model
+    // reads as a fact about the world rather than about the question.
+    const empty = invertedWindow(since, filters.until);
+    if (empty) return { ok: false, reason: empty };
+
     range.lte = to.value;
     windowDescription = `${from.value} → ${to.value}`;
   }

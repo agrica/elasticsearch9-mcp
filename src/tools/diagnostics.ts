@@ -1,5 +1,10 @@
 import { Client } from "@elastic/elasticsearch";
-import { textFragment, toolError, type ToolResult } from "../toolResult.js";
+import {
+  textFragment,
+  toolError,
+  toolRefusal,
+  type ToolResult,
+} from "../toolResult.js";
 import {
   budgeted,
   chunkedJson,
@@ -32,6 +37,20 @@ export async function explainAllocation(
   primary?: boolean
 ): Promise<ToolResult> {
   try {
+    // Elasticsearch takes the three as a set: without `index` it picks an
+    // arbitrary unassigned shard and ignores the rest. A caller who named a
+    // shard and a primary but forgot the index got a confident, fully
+    // formatted explanation of a *different* shard, with nothing saying so.
+    if (index === undefined && (shard !== undefined || primary !== undefined)) {
+      return toolRefusal(
+        "Naming `shard` or `primary` needs `index` too: Elasticsearch takes " +
+          "the three together, and without an index it explains whichever " +
+          "unassigned shard it finds first — which would not be the one you " +
+          "asked about. Pass `index`, or pass none of the three to let the " +
+          "cluster choose."
+      );
+    }
+
     const target =
       index !== undefined
         ? { index, shard: shard ?? 0, primary: primary ?? true }
@@ -39,7 +58,7 @@ export async function explainAllocation(
 
     const explanation = await esClient.cluster.allocationExplain({
       include_disk_info: true,
-      ...(target ?? {}),
+      ...target,
     });
 
     const summary: ToolResult["content"] = [
@@ -158,8 +177,16 @@ export async function listShards(
         const { included, omitted } = fitRecords(ordered, room);
         return {
           ...(index ? { index } : {}),
+          // `total` counts every shard; `returned` and `omitted` describe the
+          // rows actually carried, which without `verbose` is the not-started
+          // subset. Reporting them against `total` said `total: 2190,
+          // returned: 0` on a healthy cluster — a parser reading that sees a
+          // result trimmed to nothing rather than a cluster with nothing
+          // wrong. `listed` is what `returned` and `omitted` are a fraction of,
+          // and it is named so the two can be told apart.
           total: shards.length,
           notStarted: unhealthy.length,
+          listed: ordered.length,
           returned: included.length,
           omitted,
           shards: included,

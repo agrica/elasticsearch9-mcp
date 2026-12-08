@@ -104,15 +104,22 @@ export async function topValues(
     const rows = response.values ?? [];
     const distinct = rows.length;
 
-    // `STATS n = COUNT(*) BY f` returns the count first and the grouping key
-    // second, in the order the query names them. A null key is kept — that is
-    // the bucket `terms` used to drop, and it needed a `missing` parameter to
-    // get back.
+    // Columns by name, not by position. `STATS n = COUNT(*) BY f` happens to
+    // return the count first today, and `columns` names both — so reading
+    // `row[0]` as the count is an assumption the response itself contradicts if
+    // the engine ever reorders. The failure would not be an error: `Number(...)`
+    // of a string key is `NaN`, so every total would silently become `NaN`.
+    const columns = response.columns ?? [];
+    const countAt = columns.findIndex((column) => column.name === "n");
+    const keyAt = columns.findIndex((column) => column.name !== "n");
+
+    // A null key is kept — that is the bucket `terms` used to drop, and it
+    // needed a `missing` parameter to get back.
     const entries = rows.map((row) => {
-      const key = row[1];
+      const key = keyAt >= 0 ? row[keyAt] : undefined;
       return {
         key: key === null || key === undefined ? MISSING : String(key),
-        count: Number(row[0] ?? 0),
+        count: Number((countAt >= 0 ? row[countAt] : undefined) ?? 0),
       };
     });
 

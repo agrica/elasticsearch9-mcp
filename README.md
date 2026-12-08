@@ -22,6 +22,18 @@ diagnostics without offering deletes. Gating happens at registration: a disabled
 tool never appears in `tools/list`, so the model cannot call it and it costs
 nothing in the agent's context.
 
+> **The always-on set is not read-only.** It writes documents, creates indices,
+> and holds three tools that change a cluster irreversibly: `create_mapping`
+> (Elasticsearch cannot unmake a field or retype one), `reindex` (it runs a
+> Painless script on the cluster) and `create_index_template` (a template write
+> is a total replacement of cluster-wide policy, not a merge). All three are
+> annotated `destructiveHint: true`, so a well-behaved client asks you before
+> calling them, and all of them — plus `create_index` and `bulk` — refuse a
+> wildcard, a comma-separated list and `_all` before sending anything. If you
+> need a genuinely read-only deployment, say so in the credential: give the
+> cluster an API key with read privileges. No flag in this server can be
+> trusted for that, and none of them claims to be.
+
 ### Always available — read and write data
 
 #### Cluster
@@ -31,21 +43,21 @@ nothing in the agent's context.
 #### Index operations
 * `list_indices`: list indices and data streams, filtered by an Elasticsearch wildcard (`log-*`). A data stream is reported by its logical name — the only name that can be queried — with its backing indices folded away unless `verbose` is set. **Surface change:** backing indices used to be listed by default; see [Surface changes](#surface-changes).
 * `create_index`: create an index with optional settings and mappings
-* `reindex`: copy an index, optionally filtered by a query or transformed by a script
+* `reindex`: copy an index, optionally filtered by a query or transformed by a script. **Asynchronous** — you get a task id, not a finished copy. It will not overwrite a document whose id already exists in the destination unless you pass `overwrite`, and it refuses a script that touches `ctx` outside `ctx._source`.
 * `get_aliases`: which aliases point at which indices
 
 #### Mappings
 * `get_mappings`: the fields of an index, as dotted paths with their types, then the raw mapping
-* `create_mapping`: create or update the mapping of an index
+* `create_mapping`: create or update the mapping of an index — it creates the index when absent, and cannot change an existing field's type
 
 #### Search and data
 * `search`: run a query DSL search, with highlighting injected over every text field — nested ones included — unless the query brings its own `highlight`
 * `count`: how many documents match, without transferring any
 * `get_document`: fetch one document by id
-* `bulk`: index many documents at once
+* `bulk`: index many documents at once. `idField` must name a field holding a string or a number — see [Surface changes](#surface-changes)
 
 #### Templates
-* `create_index_template`: create or update a composable index template
+* `create_index_template`: create or update a composable index template. An existing name is refused unless you pass `overwrite`, because writing a template replaces it whole rather than merging — and `*` as a pattern is refused outright, that being cluster-wide policy.
 * `get_index_template`: read index templates
 
 #### Fields
@@ -376,6 +388,13 @@ The Elasticsearch MCP Server supports configuration options to connect to your E
 > All four accept `true` or `1` (case-insensitive, trimmed); anything else, including an
 > unset variable, means off.
 
+> [!NOTE]
+> `ES_USERNAME` and `ES_PASSWORD` are resolved **as a pair**, from whichever tier
+> supplies both. Setting `ES_PASSWORD` alone no longer completes itself from the
+> un-prefixed `USERNAME` — which on Windows is always set by the OS, so a
+> forgotten `ES_USERNAME` sent the real cluster password under your Windows
+> account name.
+
 ### OAuth2
 
 Set `ES_OAUTH_TOKEN_URL`, `ES_OAUTH_CLIENT_ID` and `ES_OAUTH_CLIENT_SECRET` and
@@ -418,11 +437,30 @@ version control, so reference the secret instead of pasting it:
 user-scoped server entry (`claude mcp add --scope local`, stored outside the
 repository) or `ES_OAUTH_CLIENT_SECRET_FILE` pointing at a mounted file.
 
-**Ask for the scope you can use.** If the deployment runs without
-`ES_ALLOW_DESTRUCTIVE`, request a read-only scope: a write scope buys nothing
-when no write tool is registered, and widens what the secret is worth if it
-leaks. When the gateway refuses a request for want of a scope, the error names
-the one it asked for.
+**Ask for the scope you can use.** Request the narrowest scope the deployment
+actually needs — a wider one buys nothing and widens what the secret is worth if
+it leaks. Note that "no `ES_ALLOW_DESTRUCTIVE`" does not mean read-only: the
+always-on set writes documents and creates indices, so a read-only scope will
+break those tools. When the gateway refuses a request for want of a scope, the
+error names the one it asked for.
+
+**When the cluster rejects the token, it is fetched again.** `expires_in` says
+when your provider intends a token to die, not when it stops working — a
+revocation or a rotated signing key leaves a cached token that every call then
+carries until its nominal expiry. A 401 or 403 now drops the cached token and
+the connection carrying it, so the next call obtains a fresh one. The failing
+call still fails: this is not a retry, because a retry cannot conjure a missing
+scope.
+
+**`ES_OAUTH_TOKEN_URL` may not carry credentials.** `https://id:secret@idp/token`
+is refused at startup. It parses, and `fetch` then refuses to build the request
+with an error naming the whole URL — which would carry your client secret into
+the calling model's context.
+
+**A credential crossing the network in the clear is named at startup.** If any
+authentication factor is configured and `ES_HOST` names a non-loopback `http://`
+node, stderr says so: the bearer, key or password reaches the cluster
+unencrypted on every call and is replayable by anyone on that path.
 
 ### Result size
 
@@ -440,6 +478,15 @@ smaller question. Three tools shape their answers around it:
 * `get_mappings` lists the fields first and the raw mapping second, so a
   thousand-field index still answers the question it was asked.
 
+The cap is a cap on the **whole** result, the structured payload included. That
+was not always true: the trim notice used to be written without being charged
+against the budget, an over-large structured payload could take a result to
+3.2x the ceiling, and a fragment bounded by lines rather than bytes doubled in
+size on accented text. One thing the budget deliberately will not do is drop a
+structured payload it cannot fit — the protocol rejects a successful result
+that omits one when the tool declares an output schema — so it says so instead,
+in the answer and on stderr.
+
 Four tools — `list_indices`, `list_shards`, `get_index_settings` and
 `get_mappings` — also return their answer as typed structured output, so a
 client can read the rows instead of parsing the text. It is assembled from
@@ -454,8 +501,79 @@ your own configuration.
 
 ### Surface changes
 
-Four changes to tools already published in earlier releases, recorded together
-because this is what a reader most needs told:
+Changes to tools already published in earlier releases, recorded together
+because this is what a reader most needs told.
+
+* **A capped hit count now says it is capped.** Elasticsearch stops counting
+  matches at 10 000 by default and reports that in the response; `search`,
+  `search_logs`, `error_summary` and `trace_request` read the number and printed
+  it as a fact, so a window matching three million events answered
+  "10000 matching events". They now answer "at least 10000", and the three ECS
+  tools add a sentence pointing at `count` for an exact figure. Nothing changes
+  below the ceiling. The worst case was `error_summary`, whose capped headline
+  sat above bucket counts that are *not* capped — the result contradicted
+  itself and said nothing about it.
+
+* **`delete_by_query` refuses an alias covering several indices.** The wildcard
+  guard reads the target string, and an alias contains no wildcard while
+  reaching every index behind it — measured, three indices deleted through one
+  alias name. It now asks the cluster what the name resolves to and names the
+  indices in the refusal. A **data stream** is still allowed, because its older
+  backing indices reject writes and "name one index instead" would be advice
+  that does not work; the result says what it started against instead:
+  `Deletion started on "logs-app" (a data stream over 4 backing indices)`.
+
+* **`reindex` will not overwrite an existing document unless you ask.** It now
+  sends `op_type: "create"` by default, so a colliding id is a version conflict
+  in the task report rather than a silent replacement; pass `overwrite` for the
+  old behaviour. It also refuses a script that touches `ctx` outside
+  `ctx._source` — the reindex context exposes `ctx._index`, `ctx._id` and
+  `ctx.op`, which together let a script write to, or delete from, any index on
+  the cluster from a tool whose stated reach is two named indices.
+
+* **`create_index_template` refuses an existing name unless you pass
+  `overwrite`,** and passes your `template` object through whole. Writing a
+  template replaces it rather than merging, so overwriting one silently dropped
+  whatever keys the tool did not know about — `lifecycle` among them, which on a
+  data-stream template is the retention policy.
+
+* **An inverted or zero-width time window is refused** across all five ECS
+  tools. `since: "2026-09-01"` with `until: "2026-08-01"` used to return zero
+  events, and zero events reads as "nothing happened" rather than "your window
+  was empty".
+
+* **`trace_request` reports the whole trace's span,** not the span of the events
+  it fetched. Capped at `limit` (200 by default), a 5 000-event trace used to
+  report the latency of its opening moments under a heading that reads as the
+  request's duration. Its service chain and level breakdown now say when they
+  were truncated, and `log_histogram`'s per-bucket breakdown carries `+N other`
+  so each row adds up.
+
+* **`log_histogram` refuses an interval that would ask for millions of
+  buckets** — every bucket in the window is materialised whether or not it holds
+  an event, so `since: "3650d"` with `interval: "1s"` is 315 million of them.
+
+* **`list_indices` names an unhealthy data stream in its headline**, by the
+  logical name. Backing indices are hidden by default, so a red data stream used
+  to reach the headline never.
+
+* **`get_aliases` counts the indices that carry an alias**, not every index.
+  **`list_shards`'s structured payload gains `listed`**, which is what
+  `returned` and `omitted` are a fraction of — reported against `total`, a
+  healthy cluster read `total: 2190, returned: 0`.
+
+Four earlier changes, kept here because they are still what a returning reader
+asks about:
+
+* **`bulk` now refuses an `idField` that does not hold a string or a number.**
+  It used to coerce with `String(...)`, so a field holding an object — a
+  composite key, which is what you reach for when no single field is the id —
+  gave **every** document the id `"[object Object]"`. They overwrote one
+  another: a 1000-document batch left one document on the cluster, and the tool
+  reported 1000 successful imports, because each individual write really did
+  succeed. If you relied on that call "succeeding", it was losing your data; it
+  now returns an error naming the document and the field. A numeric id still
+  works, and omitting `idField` still lets Elasticsearch generate ids.
 
 * **Eight tools now trim a large answer instead of returning all of it.**
   `get_document`, `get_aliases`, `get_index_template`, `elasticsearch_health`
@@ -608,6 +726,13 @@ published port. In an MCP client:
 
 The image needs no port published and no volume: it speaks stdio, and the MCP
 client owns its stdin and stdout.
+
+Every tool gate defaults to off in the image, which removes the deletes and the
+diagnostics. It does **not** leave a read-only server — see the note at the top
+of [Feature Overview](#feature-overview). Before each release the image is
+checked the way CI checks it: no credential-shaped `ENV` carrying a value, and
+an MCP handshake answered with the expected tool list. A tag push does not run
+CI, so those checks live in the release workflow too rather than being assumed.
 
 ## Example Queries
 

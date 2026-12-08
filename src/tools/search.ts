@@ -3,6 +3,8 @@ import { textFragment, toolError, type ToolResult } from "../toolResult.js";
 import { budgeted } from "../outputBudget.js";
 import { unwrapClient } from "../cancellable.js";
 import { textFieldPaths } from "./mappingFields.js";
+import { stripRequestParameters } from "./requestFields.js";
+import { hitTotal, totalCaveat, totalPhrase } from "./hitTotal.js";
 
 /**
  * A search body: query DSL plus paging, sorting and highlighting.
@@ -88,11 +90,25 @@ export async function search(
   queryBody: SearchBody
 ): Promise<ToolResult> {
   try {
-    const searchBody: SearchBody = { ...queryBody };
+    // The body is a free record at the schema, so it can carry keys that steer
+    // the *request* rather than describe the search. `index` is the one that
+    // mattered: spread over the request it chose which index was searched,
+    // while the summary below went on naming the one the caller asked for.
+    // `scroll` goes too — nothing in this server ever calls `clearScroll`, so a
+    // scroll opened here is a context leaked until the cluster times it out,
+    // and repeated calls exhaust `search.max_open_scroll_context` cluster-wide.
+    const searchBody: SearchBody = stripRequestParameters(queryBody, [
+      "scroll",
+      "scroll_id",
+    ]);
 
-    const requestedSize = queryBody.size;
+    // `Number()` rather than `typeof === "number"`. The schema is a free
+    // record, so `size: "500"` arrived as a string, sailed past a typeof test,
+    // and was coerced by Elasticsearch — which meant the clamp did not apply
+    // and the notice below never fired, on precisely the call that needed it.
+    const requestedSize = Number(queryBody.size);
     const clamped =
-      typeof requestedSize === "number" && requestedSize > MAX_SEARCH_SIZE;
+      Number.isFinite(requestedSize) && requestedSize > MAX_SEARCH_SIZE;
     if (clamped) searchBody.size = MAX_SEARCH_SIZE;
 
     // A caller who brought their own highlight block keeps it, untouched. The
@@ -102,14 +118,31 @@ export async function search(
     // optimisation, it is the same fact stated once: the caller has already
     // said what to highlight, so there is nothing to look up.
     if (searchBody.highlight === undefined) {
-      const fields = await highlightFieldsFor(esClient, index);
+      // Its own `try`, because highlighting is an enrichment and the search is
+      // the answer. `getMapping` needs `view_index_metadata` where `_search`
+      // needs `read`, so an API key provisioned for search alone gets a 403
+      // here — and before this the whole search failed on it. `list_indices`
+      // degrades the same way for the same reason; this tool did not.
+      try {
+        const fields = await highlightFieldsFor(esClient, index);
 
-      if (Object.keys(fields).length > 0) {
-        searchBody.highlight = {
-          fields,
-          pre_tags: ["<em>"],
-          post_tags: ["</em>"],
-        };
+        if (Object.keys(fields).length > 0) {
+          searchBody.highlight = {
+            fields,
+            pre_tags: ["<em>"],
+            post_tags: ["</em>"],
+          };
+        }
+      } catch (error) {
+        // stderr, never stdout: stdout carries the MCP protocol. Not surfaced
+        // to the model — a missing `<em>` changes no hit, no count and no
+        // aggregation, so saying so would spend the caller's context on
+        // nothing.
+        console.error(
+          `Highlighting disabled for "${index}": ${
+            error instanceof Error ? error.message : String(error)
+          }`
+        );
       }
     }
 
@@ -117,15 +150,24 @@ export async function search(
     // whole response type. Passing `SearchResponse<…>` here would still compile
     // and would type every `_source` as a search response — the one part of this
     // migration the compiler cannot catch for you.
+    // `index` last, so that nothing left in the body can displace it — see
+    // src/tools/requestFields.ts for why both the filter and the ordering are
+    // here rather than either alone.
     const result = await esClient.search<Record<string, unknown>>({
-      index,
       ...searchBody,
+      index,
     });
 
-    const from = queryBody.from ?? 0;
+    // Coerced for the reason `size` is, three dozen lines up: the schema is a
+    // free record, so `from: "10"` arrives as a string. Left alone it reached
+    // the arithmetic below and `"10" + 100` is `"10100"` — a paging hint off by
+    // a factor of a hundred, in the sentence whose whole job is to say how to
+    // ask for the next page.
+    const requestedFrom = Number(queryBody.from);
+    const from = Number.isFinite(requestedFrom) ? requestedFrom : 0;
     const { hits, aggregations } = result;
-    const total =
-      typeof hits.total === "number" ? hits.total : hits.total?.value ?? 0;
+
+    const total = hitTotal(hits.total);
 
     const contentFragments = hits.hits.map((hit) => {
       const highlightedFields = hit.highlight ?? {};
@@ -150,7 +192,9 @@ export async function search(
 
     const summary: ToolResult["content"] = [
       textFragment(
-        `Total search results: ${total}, Displaying ${hits.hits.length} records starting from position ${from}` +
+        `Total search results: ${totalPhrase(total)}, ` +
+          `Displaying ${hits.hits.length} records starting from position ${from}` +
+          totalCaveat(total) +
           (clamped
             ? `\n(size ${requestedSize} was clamped to ${MAX_SEARCH_SIZE}; page with from=${
                 from + MAX_SEARCH_SIZE

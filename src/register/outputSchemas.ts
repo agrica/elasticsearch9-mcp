@@ -60,6 +60,13 @@ export const LIST_SHARDS_OUTPUT = {
   index: z.string().optional(),
   total: z.number(),
   notStarted: z.number(),
+  // Three counts, not two, because they answer different questions. `total` is
+  // every shard on the cluster; `listed` is how many rows this call set out to
+  // carry, which without `verbose` is the not-started ones; `returned` and
+  // `omitted` split `listed` at the byte budget. Reported as a fraction of
+  // `total`, a healthy cluster read `total: 2190, returned: 0`, which a parser
+  // takes for a result trimmed to nothing.
+  listed: z.number(),
   returned: z.number(),
   omitted: z.number(),
   // Loose, because the row carries `unassigned.reason` — a dotted key, which is
@@ -110,5 +117,11 @@ export const ESQL_QUERY_OUTPUT = {
   returned: z.number(),
   omitted: z.number(),
   columns: z.array(z.object({ name: z.string(), type: z.string() })),
+  // A wide result can exhaust the byte budget on the column list alone —
+  // measured on a live 800-field index, `KEEP *` returned 68 691 bytes of
+  // columns against a 32 768-byte ceiling. When that happens the rows are
+  // dropped rather than sent half-described: a row is an array positioned
+  // against `columns`, so a truncated column list makes every value ambiguous.
+  columnsOmitted: z.number(),
   rows: z.array(z.array(z.any())),
 };

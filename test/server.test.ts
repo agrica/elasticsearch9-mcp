@@ -341,7 +341,36 @@ describe("MCP server registration", () => {
     await client.close();
   });
 
-  it("marks every destructive tool destructive, and none of the others", async () => {
+  /**
+   * `destructiveHint` describes the tool, not the set it is registered in.
+   *
+   * The two used to be assumed identical, and that assumption was wrong in the
+   * direction that matters: three tools in the **always-registered** set can
+   * destroy, and all three were annotated `destructiveHint: false`, which tells
+   * a client there is nothing to confirm.
+   *
+   * - `create_mapping` alters the mapping of an existing index, and
+   *   Elasticsearch removes no field and retypes none — the one operation here
+   *   that cannot be undone at all.
+   * - `reindex` copies additively by default, but `overwrite` replaces
+   *   documents in the destination, and the calling model chooses that.
+   * - `create_index_template` refuses an existing name by default, but
+   *   `overwrite` replaces a template wholesale — settings, mappings, aliases
+   *   and lifecycle the caller did not pass are removed.
+   *
+   * The specification's test is "may perform destructive updates", which is
+   * about what the tool can be asked to do, not about its default. So the list
+   * is written out here rather than derived from `DESTRUCTIVE_TOOLS`, and each
+   * entry has a reason above.
+   */
+  const DESTRUCTIVE_ANNOTATED = [
+    ...DESTRUCTIVE_TOOLS,
+    "create_mapping",
+    "reindex",
+    "create_index_template",
+  ];
+
+  it("marks every tool that can destroy, and none of the others", async () => {
     const { client } = await connectedClient({
       adminTools: true,
       allowDestructive: true,
@@ -353,10 +382,10 @@ describe("MCP server registration", () => {
       .map((tool) => tool.name)
       .sort();
 
-    // Exact, both ways: a delete missing the hint gets no confirmation prompt
-    // from a client that offers one, and a read tool wrongly carrying it
-    // trains the user to click through the prompt.
-    expect(destructive).toEqual([...DESTRUCTIVE_TOOLS].sort());
+    // Exact, both ways: a tool that can destroy and is missing the hint gets no
+    // confirmation prompt from a client that offers one, and a read tool
+    // wrongly carrying it trains the user to click through the prompt.
+    expect(destructive).toEqual([...DESTRUCTIVE_ANNOTATED].sort());
     for (const name of DESTRUCTIVE_TOOLS) {
       const tool = tools.find((candidate) => candidate.name === name);
       expect(tool?.annotations?.readOnlyHint, `${name} cannot be read-only`).toBe(false);

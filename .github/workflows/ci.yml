@@ -5,6 +5,15 @@ on:
     branches: [main]
   pull_request:
 
+# Nothing here writes anything: no publish, no release, no image push. Without
+# this block the token carries whatever the repository's default is, which for a
+# repository created before the default changed is write on every scope — so a
+# compromised action in this workflow could push to `main` or publish a package.
+# `pull_request` already restricts a fork's token to read; a push to `main` does
+# not, and that is the run this closes.
+permissions:
+  contents: read
+
 jobs:
   build:
     runs-on: ubuntu-latest
@@ -20,7 +29,15 @@ jobs:
       # pnpm must be on PATH before setup-node, or `cache: pnpm` cannot resolve
       # the store path and the step fails. The version comes from the
       # `packageManager` field, so it cannot drift from what developers run.
-      - uses: pnpm/action-setup@v6
+      #
+      # Third-party actions are pinned to a commit, not a tag: a tag is a
+      # mutable pointer its owner can move, so `@v6` is an agreement to run
+      # whatever that account publishes next, with this token and this source
+      # tree. `actions/*` stays on tags deliberately — the line drawn here is
+      # GitHub's own org against everyone else, and pinning those too would
+      # trade a much smaller risk for a rot the repository has no bot to fix.
+      # Bump a pin by reading the tag's commit, not by editing the comment.
+      - uses: pnpm/action-setup@0977fd99725f1db4007ccb2928dbb4e90d06cc86 # v6
 
       - uses: actions/setup-node@v7
         with:
@@ -37,6 +54,13 @@ jobs:
       # tsc --strict over src, tests and root entry points. vitest transpiles
       # without type-checking, so this is what keeps the tests type-safe too.
       - run: pnpm run typecheck
+
+      # Four rules `tsc` structurally cannot see — see .oxlintrc.json for why
+      # each one is there. `--type-aware` needs the `oxlint-tsgolint` binary,
+      # which ships as platform optionalDependencies with no postinstall, so it
+      # resolves correctly under the `--ignore-scripts` install above; verified
+      # by wiping node_modules and reinstalling that way.
+      - run: pnpm run lint
 
       - run: pnpm run build
 
@@ -72,10 +96,10 @@ jobs:
           fi
           echo "OK: every credential-shaped ENV is declared empty."
 
-      - uses: docker/setup-buildx-action@v4
+      - uses: docker/setup-buildx-action@37fe631027851001ddb9b187196cc803df7f5f0e # v4
 
       - name: Build the image
-        uses: docker/build-push-action@v7
+        uses: docker/build-push-action@53b7df96c91f9c12dcc8a07bcb9ccacbed38856a # v7
         with:
           context: .
           push: false

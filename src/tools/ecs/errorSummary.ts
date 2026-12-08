@@ -2,6 +2,8 @@ import { Client, estypes } from "@elastic/elasticsearch";
 import { textFragment, toolError, toolRefusal, type ToolResult } from "../../toolResult.js";
 import { budgeted } from "../../outputBudget.js";
 import { KEYWORD_FIELDS, TEXT_FIELDS, TIMESTAMP } from "./fields.js";
+import { hitTotal, totalCaveat, totalPhrase } from "../hitTotal.js";
+import { read } from "./source.js";
 import { buildLogQuery, type LogFilters } from "./logQuery.js";
 
 /** How many distinct error types are reported, and how many services per type. */
@@ -31,11 +33,13 @@ type Group = {
 
 function sampleMessage(group: Group): string {
   const source = group.sample?.hits?.hits?.[0]?._source ?? {};
-  const value =
-    source[TEXT_FIELDS.errorMessage] ??
-    source[TEXT_FIELDS.message] ??
-    (source["error"] as Record<string, unknown> | undefined)?.["message"] ??
-    (source["message"] as unknown);
+  // `read` walks a nested `_source` as well as a flattened one, which is what
+  // the two hand-rolled fallbacks below it were doing — badly. The fourth
+  // operand was dead: `TEXT_FIELDS.message` *is* `"message"`, so
+  // `source["message"]` could never be reached past `source[TEXT_FIELDS.message]`,
+  // and the nested `error.message` case was covered while the nested
+  // `message` case was not. One helper answers both. See ./source.ts.
+  const value = read(source, TEXT_FIELDS.errorMessage) ?? read(source, TEXT_FIELDS.message);
 
   if (typeof value !== "string") return "";
   // One line: a sample exists to recognise the error, not to read it. The full
@@ -93,12 +97,15 @@ export async function errorSummary(
     const groups = aggregation?.buckets ?? [];
     const others = aggregation?.sum_other_doc_count ?? 0;
 
-    const matched = response.hits.total;
-    const total = typeof matched === "number" ? matched : matched?.value ?? 0;
+    // The worst instance of the capped-total bug: this headline sits above
+    // bucket counts that are *not* capped, so on a busy window it read
+    // "10000 matching events" over buckets summing to millions — a result
+    // contradicting itself with no way to tell which half was wrong.
+    const matched = hitTotal(response.hits.total);
 
     let headline =
-      total + " matching events in " + groups.length + " error type" +
-      (groups.length === 1 ? "" : "s") + ".\nFilters: " + built.described;
+      totalPhrase(matched) + " matching events in " + groups.length + " error type" +
+      (groups.length === 1 ? "" : "s") + totalCaveat(matched) + ".\nFilters: " + built.described;
 
     // The "no silent caps" rule: a truncated list of error types must say it is
     // truncated, or a model reads the tail as absent.

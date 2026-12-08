@@ -10,7 +10,48 @@ import type { TokenProvider } from "./oauth2.js";
  * the tools — none of their signatures mentions authentication, and that is the
  * point.
  */
-export type ClientSource = () => Promise<Client>;
+export type ClientSource = (() => Promise<Client>) &
+  (RotatingSource | { rejected?: undefined; tokenInUse?: undefined });
+
+/**
+ * The two halves of rotation, declared together so neither can be forgotten.
+ *
+ * A union rather than two optional properties, because they were two optionals
+ * and that is a shape a caller can get half-right: a source carrying `rejected`
+ * but not `tokenInUse` compiles, and `clientRunner` then silently never drops
+ * anything. Requiring both makes the omission a type error.
+ */
+type RotatingSource = {
+  /**
+   * Tell the source the cluster rejected the credential it last handed out.
+   *
+   * Optional, and absent on the trivial path: an API key or a basic pair is
+   * whatever the operator configured, so there is nothing to drop and
+   * re-obtain. It is present only when a token provider is in play, where a
+   * 401 means the cached bearer is dead and a fresh one is one request away.
+   * `clientRunner` is the only caller; see the `_meta` marker in
+   * `src/toolResult.ts` for how a 401 gets that far, given that a tool catches
+   * its own errors.
+   *
+   * **`token` is which bearer was rejected, and passing it is the point.** The
+   * first version dropped whatever was cached at the moment the rejection was
+   * *handled*, which is not the same thing: two calls overlap, the slow one
+   * comes back 401 carrying a token that a rotation has already replaced, and
+   * the drop takes the live token with it — so the next call fetches again, and
+   * a provider under any concurrency never keeps a token. `TokenProvider.
+   * invalidate` compares before clearing for exactly this reason, and handing
+   * it the current token made that comparison always true.
+   */
+  rejected: (token: string) => void;
+
+  /**
+   * The bearer the most recent `source()` handed out, if any.
+   *
+   * Read by `clientRunner` immediately after awaiting the client, which is the
+   * only moment it is unambiguously this call's token.
+   */
+  tokenInUse: () => string | undefined;
+};
 
 /**
  * Build the source for this deployment.
@@ -51,7 +92,7 @@ export function createClientSource(
 
   let current: { token: string; client: Client } | undefined;
 
-  return async () => {
+  const source: ClientSource = async () => {
     const token = await tokens.access();
 
     // Memoised on the token string: a child per rotation, not per call.
@@ -64,4 +105,18 @@ export function createClientSource(
 
     return current.client;
   };
+
+  // Drop both halves: the provider's cached token, and the child client that
+  // carries it in a header. Forgetting the second would keep sending the dead
+  // bearer even after the provider had fetched a live one.
+  source.rejected = (token: string) => {
+    tokens.invalidate(token);
+    // And only drop the child if it is the one carrying that token. A newer
+    // child built from a newer token is not implicated by an older call's 401.
+    if (current?.token === token) current = undefined;
+  };
+
+  source.tokenInUse = () => current?.token;
+
+  return source;
 }
